@@ -389,6 +389,31 @@ mod tests {
         (dir, state, mock, task)
     }
     #[tokio::test]
+    async fn missing_episode_keeps_local_data_and_is_not_retried_immediately() {
+        let (_dir, state, _mock, server) = fixture(false).await;
+        sqlx::query("UPDATE media_items SET episode=3,local_metadata=1 WHERE id='ep'")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        assert!(run_once(&state).await.unwrap());
+        let (attempts, completed, error, next): (i64, Option<i64>, Option<String>, i64) =
+            sqlx::query_as("SELECT attempts,completed_at,last_error,next_attempt_at FROM tmdb_jobs WHERE media_item_id='ep'")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+        assert_eq!(attempts, 0);
+        assert!(completed.is_some());
+        assert!(error.is_none());
+        assert!(next > completed.unwrap());
+        let title: String = sqlx::query_scalar("SELECT title FROM media_items WHERE id='ep'")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(title, "Local parsed title");
+        assert!(!run_once(&state).await.unwrap());
+        server.abort();
+    }
+    #[tokio::test]
     async fn enrichment_preserves_local_genres_and_fills_empty_genres() {
         for movie in [false, true] {
             let (_dir, state, _mock, server) = fixture(false).await;

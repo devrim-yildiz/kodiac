@@ -8,7 +8,14 @@ use crate::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[derive(Debug, thiserror::Error)]
+#[error("TMDB resource not found")]
+struct NotFound;
+
 async fn bounded(response: reqwest::Response, maximum: usize) -> anyhow::Result<Vec<u8>> {
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(NotFound.into());
+    }
     let mut response = response
         .error_for_status()
         .map_err(|_| anyhow::anyhow!("TMDB HTTP request failed"))?;
@@ -230,14 +237,17 @@ pub async fn fetch(
         }
     }
     let episode = if let Some((season, episode)) = target {
-        Some(
-            get(
-                state,
-                &format!("tv/{id}/season/{season}/episode/{episode}"),
-                &[],
-            )
-            .await?,
+        match get(
+            state,
+            &format!("tv/{id}/season/{season}/episode/{episode}"),
+            &[],
         )
+        .await
+        {
+            Ok(episode) => Some(episode),
+            Err(error) if error.is::<NotFound>() => return Ok(None),
+            Err(error) => return Err(error),
+        }
     } else {
         None
     };
