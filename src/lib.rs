@@ -31,6 +31,7 @@
 
 #![warn(missing_docs)]
 
+pub mod aether;
 pub mod api;
 pub mod auth;
 pub mod config;
@@ -71,6 +72,8 @@ pub struct AppState {
     pub login_slots: Arc<Semaphore>,
     /// Global login-attempt window and attempt count.
     pub login_window: Arc<Mutex<(std::time::Instant, u32)>>,
+    /// AETHER runtime state: prewarm cache, request budgets and the auxiliary-audio budget.
+    pub aether: Arc<aether::Runtime>,
     /// Exclusive guard against overlapping scans.
     pub scan_lock: Arc<Mutex<()>>,
     /// Cooperative cancellation signal for HTTP streams and workers.
@@ -96,6 +99,7 @@ impl AppState {
             pool,
             transcodes: Arc::new(Semaphore::new(config.max_transcodes as usize)),
             subtitle_slots: Arc::new(Semaphore::new(2)),
+            aether: Arc::new(aether::Runtime::new(config.max_transcodes as usize)),
             config: Arc::new(config),
             server_id: Arc::new(server_id),
             login_slots: Arc::new(Semaphore::new(2)),
@@ -147,6 +151,7 @@ pub fn router(state: AppState) -> anyhow::Result<axum::Router> {
             header::ETAG,
             header::HeaderName::from_static("x-media-start-seconds"),
         ]);
+    // (x-media-start-seconds is also the timeline origin of AETHER audio-only streams.)
     let protected = api::v1::router()
         .merge(api::jellyfin::protected_router())
         .route_layer(middleware::from_fn_with_state(

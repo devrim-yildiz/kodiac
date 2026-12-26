@@ -133,7 +133,7 @@ Movie details center in an (820px) maximum-width dialog on desktop; mobile uses 
 
 Tonal surfaces lead; shadows establish temporary elevation. Menus use `0 12px 40px #0007`, dialogs `0 24px 80px #0008`, toast feedback `0 8px 28px #0006`, and the docked player `0 10px 32px #0006`. Poster hover adds `0 10px 25px #0005` with a small lift; mobile removes that lift and shadow.
 
-Navigation and the shared glass surface use backdrop blur (24px). Video chrome uses black-to-transparent gradients to protect media legibility. Reduced-transparency preferences remove navigation, destination-bar and shared glass blur in favor of an opaque surface; increased-contrast preferences strengthen muted text and separators.
+Navigation and the shared glass surface use backdrop blur (24px). The player sheet uses a lighter blur (16px) over a translucent charcoal (`#1f1f23d9`). Video chrome uses black-to-transparent gradients to protect media legibility. Reduced-transparency preferences remove navigation, destination-bar and shared glass blur in favor of an opaque surface; the player sheet also becomes opaque on displays that report slow updates and in browsers without `backdrop-filter`; increased-contrast preferences strengthen muted text and separators.
 
 ## Shapes
 
@@ -153,6 +153,16 @@ Season selectors are horizontally scrollable, muted and translucent at rest. Act
 
 Poster cards pair clipped artwork with a two-line title and muted metadata beneath. Hover lifts artwork by (4px) over (220ms); press scales it to (0.98). Continue Watching uses landscape artwork, a remaining-time label and a white progress line. Collections combine available media artwork. Missing artwork has a neutral text fallback; synthetic review posters and video color bars are test fixtures, never a design asset vocabulary.
 
+### Optical artwork
+
+Every piece of artwork renders through `OpticalArtwork`. Its box takes its size from the surrounding layout (poster (2:3), landscape (16:9), or fill) and never from the image, so loading cannot move anything. Until the image has decoded, the box shows the artwork's own ThumbHash, drawn to a canvas, over the artwork's computed background colour; artwork without computed data shows a neutral dark surface (`#1c1c21`). The image fades in over (320ms) and the hash fades out over (420ms); both are instant under reduced motion. An image already loaded in the session appears without a fade when a virtualized row remounts.
+
+The server derives three OKLCH colours per image: a dark ambient background in the image's dominant hue (lightness at most 0.24, chroma at most 0.06), a light accent from its most chromatic tenth, and a near-white text colour tinted towards the dominant hue. Lightness is adjusted until text on background and accent on background both measure at least 7:1 on the 8-bit sRGB values that are sent. These colours are data, not design tokens: they never replace the neutral palette or the white primary action.
+
+### Ambient detail surfaces
+
+The series page and the movie dialog mix the artwork's ambient background into their existing dark surfaces with `color-mix(in oklab, …)`: (34%) in the movie dialog and its lower shade, (55%) behind the series hero image, (40%) to (30%) in the hero's left shade and (18%) fading out over (420px) at the top of the episode list. Text keeps the system text colours; the tint only ever darkens toward a colour that was checked against them. Browsers without `color-mix` keep the neutral surface. Home and library pages are not tinted.
+
 ### Inputs / Fields
 
 Fields use dark inset backgrounds, a translucent white border and minimum height (44px). Search wraps its icon and field within one outlined group; focus-within uses a blue outline (2px) at offset (2px). Explicit labels remain visible. Error text uses a warm pale red, and disabled controls retain the global disabled treatment.
@@ -165,6 +175,8 @@ Desktop destinations sit in a centered segmented row; active destinations gain a
 
 Grouped destination rows use the surface neutral, thin separators, minimum height (62px) and padding (18px 20px), reduced to (17px 16px) on mobile. Hover adds a quiet translucent fill; the focus outline sits inside clipped groups. Account identity remains compact above the groups.
 
+Playback settings hold the preferred language and an Autopilot group for the active profile: subtitle behaviour (Automatic, Always on, Signs only, Off) with a one-line explanation of the selected value, night mode by default, and the list of remembered series, each with a Forget action. Autopilot changes save immediately and confirm with a status line; they do not use the save footer. The Libraries page adds read-only library hints: a one-line verdict, counts, and a disclosure listing affected titles.
+
 Form groups place labels beside native controls in rows with minimum height (76px); mobile stacks labels and controls. Supporting hints span the row. Unsaved changes reveal a sticky save action and status; an untouched form has no save footer. Account creation expands inline through a disclosure.
 
 Server overview uses quiet label/value rows with tabular values for uptime, media files, streams, metadata queue, database and artwork cache, followed by worker states and current streams. Missing measurements remain explicit. Diagnostics and server events have their own destination.
@@ -173,7 +185,13 @@ Server overview uses quiet label/value rows with tabular values for uptime, medi
 
 Movie details present title, metadata, genres, playback action and synopsis in that order. Opening and closing use opacity plus scale (0.96–1), duration (350ms), and `cubic-bezier(0.16, 1, 0.3, 1)`; an interrupted transition resumes from its current presentation. Reduced motion keeps scale fixed and uses a (150ms) fade.
 
-Expanded playback chrome hides after (2800ms) of uninterrupted viewing and fades over (220ms). Input reveals controls; pause, loading, error, keyboard focus, scrubbing and open menus keep them visible. Audio and subtitles live in a submenu. The docked player sits above mobile destinations and preserves the media title and essential playback actions. CSS transitions and animations are shortened under reduced-motion preferences.
+Expanded playback chrome hides after (2800ms) of uninterrupted viewing and fades over (220ms). Input reveals controls; pause, loading, error, keyboard focus, scrubbing and open menus keep them visible.
+
+### Player sheet
+
+Audio, subtitles and sound live in one floating sheet (width up to (320px), radius (16px), padding (8px)) opened from the playback settings button. Its first view has three rows of minimum height (56px), each with an icon, a label and a status line in muted (12.5px) text that says what is active and why: for example `German`, `Original audio · Japanese · Remembered for this series`, `Auto · Signs & Songs`, `Auto · None needed`, `Off · Manual`. Audio and Subtitles open a list of tracks; subtitle tracks carry their role (`Deutsch · Signs & Songs`, `Deutsch · SDH`) and unsupported bitmap tracks stay listed but disabled. Sound is a switch between `Studio Original` and `Night mode`; the switch thumb uses the focus blue when on. Delivery mode (Direct play, Remux, Transcode) sits under a quieter Advanced row, because it is normally decided automatically. If seamless audio was unavailable, Advanced says that the video was reloaded at the same position.
+
+Changing audio or sound crossfades over (240ms) and does not interrupt the picture. The docked player sits above mobile destinations and preserves the media title and essential playback actions. CSS transitions and animations are shortened under reduced-motion preferences.
 
 **The Viewing Rule.** Controls recede only while uninterrupted playback can continue; interaction and recovery states remain legible.
 
@@ -189,5 +207,8 @@ Expanded playback chrome hides after (2800ms) of uninterrupted viewing and fades
 - **Don't** add promotional filler, random rotating billboards or decorative footer copy.
 - **Don't** replace white primary actions with a decorative accent color.
 - **Don't** turn synthetic review posters or video color bars into product artwork or palette tokens.
+- **Don't** use a computed artwork colour for text or controls outside the checked background, accent and text triple.
+- **Don't** let an image decide the size of its box.
 
+<!-- Optical artwork, ambient detail surfaces, player sheet and Autopilot settings recorded on 2026-11-10 from web/src/aether/*, components/Player.tsx, ShowPage.tsx, MovieSheet.tsx and the AETHER block at the end of style.css. Rendering was checked in headless Chromium only; the visual impression on real displays was not reviewed. -->
 <!-- Recorded by Codex on 2026-10-27 from the shipped frontend source. Sources: web/src/style.css, App.tsx, components/Library.tsx, Discovery.tsx, Player.tsx, Settings.tsx, MovieSheet.tsx, ShowPage.tsx, shared.tsx and useSpatialPresence.ts. PRODUCT.md and the approved surface contract supply the confirmed visual authority. Settings refinement refreshed by Codex on 2026-10-27 from Settings.tsx, its stylesheet rules and its scoped surface contract. This source documentation does not substitute for the independent finish review. -->

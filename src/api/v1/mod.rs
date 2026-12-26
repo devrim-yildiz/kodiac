@@ -1,6 +1,7 @@
 //! Native browser API for catalog discovery, health, playback and profiles.
 
 pub mod accounts;
+pub mod aether;
 pub mod curation;
 pub mod hierarchy;
 pub mod immersion;
@@ -28,6 +29,7 @@ pub fn router() -> Router<AppState> {
         .merge(settings::router())
         .merge(curation::router())
         .merge(immersion::router())
+        .merge(aether::router())
         .route(
             "/api/v1/videos/{id}/subtitles/{index}",
             get(streaming::subtitles::serve),

@@ -1,0 +1,108 @@
+{
+  "base": "http://127.0.0.1:18197",
+  "runs": 7,
+  "measured_at": "2026-11-10T03:46:14.754Z",
+  "layout_shift": {
+    "home": {
+      "cls": 0,
+      "cls_including_input": 0,
+      "shifts": 0
+    },
+    "library": {
+      "cls": 0,
+      "cls_including_input": 0,
+      "shifts": 0
+    },
+    "movie_detail": {
+      "cls": 0,
+      "cls_including_input": 0,
+      "shifts": 0
+    },
+    "show_detail": {
+      "cls": 0,
+      "cls_including_input": 0.0119,
+      "shifts": 2
+    }
+  },
+  "time_to_first_frame": {
+    "median_ms": 90.3,
+    "min_ms": 45.9,
+    "max_ms": 193.5,
+    "runs": [
+      193.5,
+      60.5,
+      45.9,
+      106.2,
+      90.3,
+      94.8,
+      59.8
+    ]
+  },
+  "time_to_first_frame_150ms_rtt": {
+    "median_ms": 238.9,
+    "min_ms": 197.1,
+    "max_ms": 383.6,
+    "runs": [
+      238.9,
+      383.6,
+      238.9,
+      238.4,
+      345.2,
+      318.8,
+      197.1
+    ]
+  },
+  "seek_direct": {
+    "median_ms": 133.9,
+    "min_ms": 48,
+    "max_ms": 141.4,
+    "runs": [
+      139,
+      141.4,
+      133.9,
+      48,
+      119.5
+    ]
+  },
+  "seek_remux": {
+    "median_ms": 182.9,
+    "min_ms": 42.8,
+    "max_ms": 259.5,
+    "runs": [
+      42.8,
+      259.5,
+      182.9,
+      243.7,
+      53.7
+    ]
+  },
+  "remux_first_byte_start_0": {
+    "median_ms": 59.6,
+    "min_ms": 48.4,
+    "max_ms": 67.9,
+    "runs": [
+      52.9,
+      59.6,
+      67.9,
+      66.2,
+      56.4,
+      48.4,
+      59.8
+    ]
+  },
+  "remux_first_byte_start_45": {
+    "median_ms": 112.6,
+    "min_ms": 90.4,
+    "max_ms": 134.5,
+    "runs": [
+      111.1,
+      112.6,
+      101.5,
+      117.3,
+      134.5,
+      90.4,
+      114.5
+    ]
+  },
+  "remux_origin_probe_cost_ms": 53
+}

@@ -5,13 +5,14 @@ import { allPages, aborted, message } from "../api";
 import type { Season, Title } from "../types";
 import { episodeCode, idPath, runtime } from "../types";
 import {
-  Artwork,
   Empty,
   Genres,
   Loading,
   Meta,
+  PlayIntentButton,
   SectionHeading,
 } from "./shared";
+import { OpticalArtwork, ambientStyle } from "../aether/OpticalArtwork";
 
 export default function ShowPage({
   show,
@@ -28,6 +29,9 @@ export default function ShowPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  // Nothing below the season row is drawn before the seasons are known, so the
+  // row and the season synopsis can never push content that is already on screen.
+  const [seasonsReady, setSeasonsReady] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     allPages<Season>(
@@ -35,6 +39,7 @@ export default function ShowPage({
       controller.signal,
     )
       .then((items) => {
+        setSeasonsReady(true);
         setSeasons(items);
         setSelected(
           (items.find((season) => (season.season_number ?? 0) > 0) || items[0])
@@ -44,6 +49,7 @@ export default function ShowPage({
       })
       .catch((error) => {
         if (!aborted(error)) {
+          setSeasonsReady(true);
           setError(message(error));
           setLoading(false);
         }
@@ -73,6 +79,9 @@ export default function ShowPage({
     return () => controller.abort();
   }, [selected, retry]);
   const season = seasons.find((s) => s.id === selected);
+  const mood = show.backdrop_url
+    ? show.artwork?.backdrop
+    : (show.artwork?.poster ?? show.artwork?.backdrop);
   const play = (item: Title) =>
     onPlay({
       ...item,
@@ -81,9 +90,10 @@ export default function ShowPage({
       season_number: season?.season_number,
     });
   return (
-    <main className="show-page">
+    <main className="show-page ambient-surface" style={ambientStyle(mood)}>
       <section className="hero show-hero">
-        <Artwork
+        <OpticalArtwork
+          info={mood}
           src={
             show.backdrop_url ||
             show.poster_url ||
@@ -103,11 +113,17 @@ export default function ShowPage({
           <p className="hero-overview">
             {show.overview || "No series synopsis available yet."}
           </p>
-          {episodes.length > 0 && (
-            <button
+          {/* Always present so the hero never changes height when episodes arrive. */}
+          {episodes.length > 0 ? (
+            <PlayIntentButton
+              item={episodes[0]}
               className="primary-button"
               onClick={() => play(episodes[0])}
             >
+              <Play size={18} fill="currentColor" /> Play episode
+            </PlayIntentButton>
+          ) : (
+            <button className="primary-button" disabled>
               <Play size={18} fill="currentColor" /> Play episode
             </button>
           )}
@@ -118,6 +134,7 @@ export default function ShowPage({
           title="Episodes"
           count={String(show.episode_count || episodes.length)}
         />
+        {!seasonsReady && <Loading label="Loading episodes…" />}
         {seasons.length > 0 && (
           <Tabs.Root value={selected} onValueChange={setSelected}>
             <Tabs.List className="season-pills" aria-label="Select season">
@@ -151,7 +168,7 @@ export default function ShowPage({
             </button>
           </Empty>
         )}
-        {loading ? (
+        {!seasonsReady ? null : loading ? (
           <Loading label="Loading episodes…" />
         ) : !error && !episodes.length ? (
           <Empty title="No episodes available">
@@ -164,12 +181,14 @@ export default function ShowPage({
                 <span className="episode-ordinal">
                   {String(index + 1).padStart(2, "0")}
                 </span>
-                <button
+                <PlayIntentButton
+                  item={item}
                   className="episode-image"
                   onClick={() => play(item)}
                   aria-label={`Play ${item.title}`}
                 >
-                  <Artwork
+                  <OpticalArtwork
+                    info={item.artwork?.poster}
                     eager={index < 2}
                     src={
                       item.still_url ||
@@ -180,7 +199,7 @@ export default function ShowPage({
                   <span className="resume-play">
                     <Play size={21} fill="currentColor" />
                   </span>
-                </button>
+                </PlayIntentButton>
                 <div className="episode-copy">
                   <div className="episode-topline">
                     <span className="eyebrow">
@@ -212,13 +231,14 @@ export default function ShowPage({
                   </h3>
                   <p>{item.overview || "No episode synopsis available yet."}</p>
                 </div>
-                <button
+                <PlayIntentButton
+                  item={item}
                   className="episode-play icon-button"
                   onClick={() => play(item)}
                   aria-label={`Watch ${item.title}`}
                 >
                   <Play size={21} fill="currentColor" />
-                </button>
+                </PlayIntentButton>
               </article>
             ))}
           </div>

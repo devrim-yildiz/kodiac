@@ -3,6 +3,7 @@ import * as Slider from "@radix-ui/react-slider";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowUpRight,
+  AudioLines,
   Captions,
   Check,
   ChevronLeft,
@@ -10,6 +11,7 @@ import {
   LoaderCircle,
   Maximize,
   Minimize2,
+  Moon,
   MoreHorizontal,
   Pause,
   PictureInPicture2,
@@ -18,7 +20,12 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { usePlayer, playTitle } from "../store";
+import { engineAudioOrdinal, usePlayer, playTitle } from "../store";
+import { AuxAudio, auxSupported } from "../player/audioTrack";
+import { attachAss } from "../player/ass";
+import type { AssOverlay } from "../player/ass";
+import { invalidate } from "../aether/prefetch";
+import type { Autopilot, SubtitleRole } from "../types";
 import { api } from "../api";
 import type { Experience } from "./Immersion";
 import { canBuffer, flushProgress, PlaybackEngine } from "../player/engine";
@@ -40,6 +47,13 @@ const language = (value?: string) =>
   })[value || ""] ||
   value ||
   "Unknown language";
+const roleLabel: Record<SubtitleRole, string> = {
+  full: "Full subtitles",
+  signs_songs: "Signs & Songs",
+  forced: "Forced only",
+  sdh: "SDH",
+  commentary: "Commentary",
+};
 export function Player() {
   const state = usePlayer();
   const [experience, setExperience] = useState<Experience | null>(null);
@@ -177,10 +191,16 @@ export function Player() {
   useEffect(() => {
     const current = usePlayer.getState();
     if (!current.item || !current.source || !video.current) return;
-    if (current.mode === "direct" && current.audioIndex != null) {
-      const audio = current.source.MediaStreams.filter(
-        (s) => s.Type === "Audio",
-      )[current.audioIndex]?.Codec;
+    if (
+      current.mode === "direct" &&
+      (current.audioIndex != null || current.engineNight)
+    ) {
+      // Night mode re-encodes the audio to AAC whatever the source codec is.
+      const audio = current.engineNight
+        ? "aac"
+        : current.source.MediaStreams.filter((s) => s.Type === "Audio")[
+            current.audioIndex ?? 0
+          ]?.Codec;
       const mode = canBuffer("remux", current.item, audio)
         ? "remux"
         : "transcode";
@@ -190,6 +210,8 @@ export function Player() {
       }
       current.patch({
         audioIndex: null,
+        engineNight: false,
+        night: false,
         error: "Audio switching requires MediaSource support in this browser.",
       });
       return;
@@ -202,6 +224,7 @@ export function Player() {
       current.mode,
       current.audioIndex,
       current.position,
+      current.engineNight,
     );
     engine.current = instance;
     const save = () => instance.save(true);
@@ -212,16 +235,120 @@ export function Player() {
       engine.current = null;
     };
     // Layout and browsing state deliberately do not participate in the source lifetime.
-  }, [state.nonce, state.mode, state.audioIndex, item?.id]);
+  }, [state.nonce, state.mode, state.audioIndex, state.engineNight, item?.id]);
+  // Reload at the same position with the wanted audio inside the video stream.
+  // This is the path used before seamless switching existed and its fallback now.
+  const fallbackTo = (want: { ordinal: number; night: boolean }) => {
+    const current = usePlayer.getState();
+    const containerDefault = engineAudioOrdinal(current.source, null);
+    current.patch({
+      aux: null,
+      seamless: "fallback",
+      night: want.night,
+      engineNight: want.night,
+      audioIndex: want.ordinal === containerDefault ? null : want.ordinal,
+      ...(want.ordinal === containerDefault && !want.night
+        ? { mode: "direct" as const }
+        : {}),
+      error: "",
+    });
+  };
+  const aux = useRef<AuxAudio | null>(null);
   useEffect(() => {
-    engine.current?.subtitle(state.subtitleIndex);
-  }, [state.nonce, state.subtitleIndex, state.mode, state.audioIndex]);
+    const current = usePlayer.getState();
+    const want = current.aux;
+    const previous = aux.current;
+    if (!want || !current.item || !video.current) {
+      previous?.destroy();
+      aux.current = null;
+      if (current.seamless === "active" || current.seamless === "switching")
+        current.patch({ seamless: "idle" });
+      return;
+    }
+    if (
+      previous &&
+      previous.ordinal === want.ordinal &&
+      previous.night === want.night &&
+      previous.stats.state !== "failed"
+    )
+      return;
+    // The new stream takes over from the old one without unmuting the video in between.
+    previous?.destroy(true);
+    current.patch({ seamless: "switching" });
+    const instance = new AuxAudio(
+      video.current,
+      current.item.id,
+      want.ordinal,
+      want.night,
+      () => {
+        if (aux.current === instance)
+          usePlayer.getState().patch({ seamless: "active" });
+      },
+      () => {
+        if (aux.current !== instance) return;
+        aux.current = null;
+        fallbackTo(want);
+      },
+    );
+    instance.setVolume(current.volume, current.muted);
+    aux.current = instance;
+  }, [state.aux?.ordinal, state.aux?.night, state.nonce, item?.id]);
+  useEffect(
+    () => () => {
+      aux.current?.destroy();
+      aux.current = null;
+    },
+    [],
+  );
   useEffect(() => {
-    if (video.current) {
+    const index = state.subtitleIndex;
+    const current = usePlayer.getState();
+    const codec = (
+      current.autopilot?.subtitles.find((t) => t.index === index)?.codec ||
+      current.source?.MediaStreams.find(
+        (s) => s.Type === "Subtitle" && s.Index === index,
+      )?.Codec ||
+      ""
+    ).toLowerCase();
+    if (
+      index == null ||
+      !["ass", "ssa"].includes(codec) ||
+      !video.current ||
+      !current.item
+    ) {
+      engine.current?.subtitle(index);
+      return;
+    }
+    // Styled tracks render through libass over the video; WebVTT is the fallback.
+    engine.current?.subtitle(null);
+    const controller = new AbortController();
+    let overlay: AssOverlay | undefined;
+    attachAss(video.current, current.item.id, index, controller.signal)
+      .then((attached) => {
+        if (controller.signal.aborted) attached.destroy();
+        else overlay = attached;
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) engine.current?.subtitle(index);
+      });
+    return () => {
+      controller.abort();
+      overlay?.destroy();
+    };
+  }, [
+    state.nonce,
+    state.subtitleIndex,
+    state.mode,
+    state.audioIndex,
+    state.engineNight,
+  ]);
+  useEffect(() => {
+    if (aux.current) aux.current.setVolume(volume, muted);
+    else if (video.current) {
       video.current.volume = Number.isFinite(volume) ? volume : 0.8;
       video.current.muted = muted;
     }
-  }, [volume, muted, state.nonce]);
+  }, [volume, muted, state.nonce, state.seamless]);
   useEffect(() => {
     setPipAvailable(Boolean(document.pictureInPictureEnabled));
   }, []);
@@ -307,42 +434,108 @@ export function Player() {
     await flushProgress();
     window.dispatchEvent(new Event("history-changed"));
   };
+  const tracks = source?.MediaStreams || [];
+  const audioTracks = tracks.filter((s) => s.Type === "Audio");
+  const autopilot = state.autopilot;
+  const currentAudio =
+    state.aux?.ordinal ?? engineAudioOrdinal(source, state.audioIndex);
+  // Tell the server what was changed by hand; it derives and stores the rule.
+  const remember = (body: Record<string, unknown>) => {
+    if (!item) return Promise.resolve(undefined);
+    const id = item.id;
+    invalidate(id);
+    return api<Autopilot>(
+      `/api/v1/items/${encodeURIComponent(id)}/autopilot/choice`,
+      {
+        method: "POST",
+        body: JSON.stringify({ profile_id: state.profileId, ...body }),
+      },
+    )
+      .then((next) => {
+        const current = usePlayer.getState();
+        if (current.item?.id !== id) return undefined;
+        current.patch({ autopilot: next });
+        return next;
+      })
+      .catch(() => undefined);
+  };
+  const applyAudio = (ordinal: number, night: boolean) => {
+    const current = usePlayer.getState();
+    if (current.seamless === "fallback" || !auxSupported()) {
+      fallbackTo({ ordinal, night });
+      return;
+    }
+    const own = engineAudioOrdinal(current.source, current.audioIndex);
+    patch({
+      night,
+      error: "",
+      // The video stream already carries exactly this: no second element needed.
+      aux:
+        ordinal === own && night === current.engineNight
+          ? null
+          : { ordinal, night },
+    });
+  };
   const settings = (mode: StreamMode) => {
     if (!item) return;
-    if (
-      mode !== "direct" &&
-      !canBuffer(
-        mode,
-        item,
-        source?.MediaStreams.filter((s) => s.Type === "Audio")[
-          state.audioIndex ?? 0
-        ]?.Codec,
-      )
-    )
-      return;
+    const audio = state.engineNight
+      ? "aac"
+      : audioTracks[state.audioIndex ?? 0]?.Codec;
+    if (mode !== "direct" && !canBuffer(mode, item, audio)) return;
     patch({
       mode,
       error: "",
       start: position,
-      ...(mode === "direct" ? { audioIndex: null } : {}),
+      ...(mode === "direct"
+        ? { audioIndex: null, engineNight: false, seamless: "idle" as const }
+        : {}),
+    });
+    // Direct play carries only the container default; keep the chosen audio beside it.
+    if (mode === "direct") applyAudio(currentAudio, state.night);
+  };
+  const changeAudio = (value: string) => {
+    const ordinal = Number(value);
+    if (!audioTracks[ordinal] || !item) return;
+    applyAudio(ordinal, state.night);
+    void remember({ audio_ordinal: ordinal }).then((next) => {
+      // Subtitles follow the new audio language unless they were chosen by hand.
+      const current = usePlayer.getState();
+      if (!next || current.subtitleManual) return;
+      const index = next.decision.subtitle_index;
+      current.patch({
+        subtitleIndex:
+          index != null &&
+          next.subtitles.some((t) => t.index === index && t.text)
+            ? index
+            : null,
+      });
     });
   };
-  const tracks = source?.MediaStreams || [];
-  const changeAudio = (value: string) => {
-    const index = Number(value);
-    if (index < 0) {
-      patch({ audioIndex: null, mode: "direct", error: "" });
-      return;
-    }
-    const audio = tracks.filter((s) => s.Type === "Audio")[index];
-    if (!audio || !item) return;
-    const mode = canBuffer("remux", item, audio.Codec) ? "remux" : "transcode";
-    if (!canBuffer(mode, item, audio.Codec)) {
-      patch({ error: "Audio switching is unavailable in this browser." });
-      return;
-    }
-    patch({ audioIndex: index, mode, error: "" });
+  const toggleNight = (night: boolean) => {
+    applyAudio(currentAudio, night);
+    void remember({ night_mode: night });
   };
+  const changeSubtitle = (value: string) => {
+    const index = Number(value) === -1 ? null : Number(value);
+    patch({ subtitleIndex: index, subtitleManual: true });
+    void remember(
+      index == null ? { subtitles_off: true } : { subtitle_index: index },
+    );
+  };
+  const subtitleRole = (index: number) =>
+    autopilot?.subtitles.find((t) => t.index === index)?.role;
+  const audioStatus = !audioTracks.length
+    ? "No audio"
+    : autopilot && currentAudio === autopilot.decision.audio_ordinal
+      ? autopilot.decision.audio_status
+      : `${language(audioTracks[currentAudio]?.Language)} · Manual`;
+  const subtitleStatus =
+    autopilot && state.subtitleIndex === autopilot.decision.subtitle_index
+      ? autopilot.decision.subtitle_status
+      : state.subtitleIndex == null
+        ? "Off · Manual"
+        : `Manual · ${roleLabel[subtitleRole(state.subtitleIndex) || "full"]}`;
+  const soundStatus = state.night ? "Night mode" : "Studio Original";
   const fullscreenToggle = async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
@@ -387,6 +580,7 @@ export function Player() {
           id="persistent-video"
           playsInline
           preload="metadata"
+          data-seamless={state.seamless}
           aria-label={item ? `Playing ${item.title}` : "Video player"}
           onClick={() => {
             if (expanded && matchMedia("(pointer: coarse)").matches) {
@@ -600,31 +794,79 @@ export function Player() {
                 </Menu.Trigger>
                 <Menu.Portal container={expanded ? surface.current : undefined}>
                   <Menu.Content
-                    className="menu playback-menu"
+                    className="menu playback-menu player-sheet glass"
                     side="top"
                     sideOffset={12}
                     align="end"
+                    aria-label="Audio, subtitles and sound"
                   >
                     {menuPane === "root" ? (
                       <>
                         <Menu.Item
-                          className="menu-item"
+                          className="menu-item sheet-row"
+                          aria-label={`Audio: ${audioStatus}`}
                           onSelect={(e) => {
                             e.preventDefault();
-                            setMenuPane("tracks");
+                            setMenuPane("audio");
                           }}
                         >
-                          <Captions size={18} /> Audio & subtitles
+                          <AudioLines size={18} />
+                          <span className="sheet-copy">
+                            <strong>Audio</strong>
+                            <small data-testid="audio-status">
+                              {audioStatus}
+                            </small>
+                          </span>
                           <ChevronRight size={16} />
                         </Menu.Item>
                         <Menu.Item
-                          className="menu-item"
+                          className="menu-item sheet-row"
+                          aria-label={`Subtitles: ${subtitleStatus}`}
                           onSelect={(e) => {
                             e.preventDefault();
-                            setMenuPane("mode");
+                            setMenuPane("subtitles");
                           }}
                         >
-                          Playback mode
+                          <Captions size={18} />
+                          <span className="sheet-copy">
+                            <strong>Subtitles</strong>
+                            <small data-testid="subtitle-status">
+                              {subtitleStatus}
+                            </small>
+                          </span>
+                          <ChevronRight size={16} />
+                        </Menu.Item>
+                        <Menu.CheckboxItem
+                          className="menu-item sheet-row"
+                          aria-label={`Sound: ${soundStatus}`}
+                          checked={state.night}
+                          disabled={!audioTracks.length}
+                          onCheckedChange={(checked) =>
+                            toggleNight(checked === true)
+                          }
+                          onSelect={(e) => e.preventDefault()}
+                        >
+                          <Moon size={18} />
+                          <span className="sheet-copy">
+                            <strong>Sound</strong>
+                            <small data-testid="sound-status">
+                              {soundStatus}
+                            </small>
+                          </span>
+                          <span
+                            className={`sheet-switch ${state.night ? "is-on" : ""}`}
+                            aria-hidden="true"
+                          />
+                        </Menu.CheckboxItem>
+                        <Menu.Separator className="menu-separator" />
+                        <Menu.Item
+                          className="menu-item sheet-advanced"
+                          onSelect={(e) => {
+                            e.preventDefault();
+                            setMenuPane("advanced");
+                          }}
+                        >
+                          Advanced
                           <ChevronRight size={16} />
                         </Menu.Item>
                       </>
@@ -640,50 +882,38 @@ export function Player() {
                           <ChevronLeft size={17} /> Back
                         </Menu.Item>
                         <Menu.Separator className="menu-separator" />
-                        {menuPane === "tracks" ? (
+                        {menuPane === "audio" ? (
                           <>
-                            {" "}
                             <Menu.Label className="menu-label">
                               Audio
                             </Menu.Label>
                             <Menu.RadioGroup
-                              value={String(state.audioIndex ?? -1)}
+                              value={String(currentAudio)}
                               onValueChange={changeAudio}
                             >
-                              <Menu.RadioItem className="menu-item" value="-1">
-                                Default audio
-                                <Menu.ItemIndicator>
-                                  <Check size={16} />
-                                </Menu.ItemIndicator>
-                              </Menu.RadioItem>
-                              {tracks
-                                .filter((s) => s.Type === "Audio")
-                                .map((t, index) => (
-                                  <Menu.RadioItem
-                                    key={t.Index}
-                                    value={String(index)}
-                                    className="menu-item"
-                                  >
-                                    {language(t.Language)}
-                                    {t.Channels ? ` · ${t.Channels} ch` : ""}
-                                    <Menu.ItemIndicator>
-                                      <Check size={16} />
-                                    </Menu.ItemIndicator>
-                                  </Menu.RadioItem>
-                                ))}
+                              {audioTracks.map((t, index) => (
+                                <Menu.RadioItem
+                                  key={t.Index}
+                                  value={String(index)}
+                                  className="menu-item"
+                                >
+                                  {language(t.Language)}
+                                  {t.Channels ? ` · ${t.Channels} ch` : ""}
+                                  <Menu.ItemIndicator>
+                                    <Check size={16} />
+                                  </Menu.ItemIndicator>
+                                </Menu.RadioItem>
+                              ))}
                             </Menu.RadioGroup>
-                            <Menu.Separator className="menu-separator" />
+                          </>
+                        ) : menuPane === "subtitles" ? (
+                          <>
                             <Menu.Label className="menu-label">
                               Subtitles
                             </Menu.Label>
                             <Menu.RadioGroup
                               value={String(state.subtitleIndex ?? -1)}
-                              onValueChange={(v) =>
-                                patch({
-                                  subtitleIndex:
-                                    Number(v) === -1 ? null : Number(v),
-                                })
-                              }
+                              onValueChange={changeSubtitle}
                             >
                               <Menu.RadioItem className="menu-item" value="-1">
                                 Off
@@ -693,28 +923,37 @@ export function Player() {
                               </Menu.RadioItem>
                               {tracks
                                 .filter((s) => s.Type === "Subtitle")
-                                .map((t) => (
-                                  <Menu.RadioItem
-                                    key={t.Index}
-                                    className="menu-item"
-                                    value={String(t.Index)}
-                                    disabled={!t.IsTextSubtitleStream}
-                                  >
-                                    {language(t.Language)}
-                                    {t.IsForced ? " · Forced" : ""}
-                                    {!t.IsTextSubtitleStream
-                                      ? " · Native app only"
-                                      : ""}
-                                    <Menu.ItemIndicator>
-                                      <Check size={16} />
-                                    </Menu.ItemIndicator>
-                                  </Menu.RadioItem>
-                                ))}
+                                .map((t) => {
+                                  const role = subtitleRole(t.Index);
+                                  return (
+                                    <Menu.RadioItem
+                                      key={t.Index}
+                                      className="menu-item"
+                                      value={String(t.Index)}
+                                      disabled={!t.IsTextSubtitleStream}
+                                    >
+                                      {language(t.Language)}
+                                      {role && role !== "full"
+                                        ? ` · ${roleLabel[role]}`
+                                        : !role && t.IsForced
+                                          ? " · Forced"
+                                          : ""}
+                                      {!t.IsTextSubtitleStream
+                                        ? " · Native app only"
+                                        : ""}
+                                      <Menu.ItemIndicator>
+                                        <Check size={16} />
+                                      </Menu.ItemIndicator>
+                                    </Menu.RadioItem>
+                                  );
+                                })}
                             </Menu.RadioGroup>
                           </>
                         ) : (
                           <>
-                            {" "}
+                            <Menu.Label className="menu-label">
+                              Delivery
+                            </Menu.Label>
                             <Menu.RadioGroup
                               value={state.mode}
                               onValueChange={(v) => settings(v as StreamMode)}
@@ -730,9 +969,10 @@ export function Player() {
                                       !canBuffer(
                                         mode,
                                         item,
-                                        tracks.filter(
-                                          (s) => s.Type === "Audio",
-                                        )[state.audioIndex ?? 0]?.Codec,
+                                        state.engineNight
+                                          ? "aac"
+                                          : audioTracks[state.audioIndex ?? 0]
+                                              ?.Codec,
                                       )
                                     }
                                   >
@@ -748,6 +988,12 @@ export function Player() {
                                 ),
                               )}
                             </Menu.RadioGroup>
+                            {state.seamless === "fallback" && (
+                              <p className="sheet-note" role="note">
+                                Seamless audio was unavailable, so the video was
+                                reloaded at the same position.
+                              </p>
+                            )}
                           </>
                         )}
                       </>

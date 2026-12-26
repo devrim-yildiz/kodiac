@@ -11,6 +11,10 @@ export default defineConfig({
     viewport: { width: 1440, height: 1000 },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // Optional: reuse an installed Chromium instead of the Playwright download.
+    ...(process.env.PLAYWRIGHT_CHROMIUM
+      ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM } }
+      : {}),
   },
   reporter: [["list"], ["json", { outputFile: "test-results/results.json" }]],
   webServer: {

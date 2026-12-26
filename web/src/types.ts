@@ -2,8 +2,73 @@ export interface Genre {
   id: number;
   name: string;
 }
+export interface Swatch {
+  oklch: { l: number; c: number; h: number };
+  hex: string;
+}
+/** Placeholder hash and contrast-checked palette computed by the server for one image. */
+export interface ArtworkInfo {
+  hash: string;
+  palette: {
+    background: Swatch;
+    accent: Swatch;
+    text: Swatch;
+    text_contrast: number;
+    accent_contrast: number;
+  };
+}
+export type SubtitleRole =
+  "full" | "signs_songs" | "forced" | "sdh" | "commentary";
+export interface AutopilotAudio {
+  ordinal: number;
+  index: number;
+  language: string;
+  default: boolean;
+  channels: number | null;
+  codec: string;
+  title: string;
+}
+export interface AutopilotSubtitle {
+  index: number;
+  language: string;
+  title: string;
+  codec: string;
+  text: boolean;
+  role: SubtitleRole;
+  decided_by: "metadata" | "content" | "default";
+  lines_per_minute: number | null;
+  cue_count: number | null;
+}
+/** Server-side track decision for one item and profile. */
+export interface Autopilot {
+  profile_id: string;
+  analysed: boolean;
+  remembers_series: boolean;
+  audio: AutopilotAudio[];
+  subtitles: AutopilotSubtitle[];
+  decision: {
+    audio_ordinal: number | null;
+    audio_is_container_default: boolean;
+    audio_language: string | null;
+    subtitle_index: number | null;
+    subtitle_role: SubtitleRole | null;
+    night_mode: boolean;
+    audio_status: string;
+    subtitle_status: string;
+    effective: {
+      audio_language: string;
+      subtitle_mode: "auto_smart" | "always_full" | "signs_only" | "off";
+      subtitle_language: string;
+      night_mode: boolean;
+    };
+  };
+}
 export interface Title {
   id: string;
+  artwork?: {
+    poster?: ArtworkInfo | null;
+    backdrop?: ArtworkInfo | null;
+  } | null;
   title: string;
   kind: "movie" | "show" | "episode";
   is_anime?: boolean;

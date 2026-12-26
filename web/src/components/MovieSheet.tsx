@@ -6,7 +6,9 @@ import { api, aborted, message } from "../api";
 import type { Title } from "../types";
 import { idPath } from "../types";
 import { useSession } from "../store";
-import { Artwork, Genres, Meta, useSource } from "./shared";
+import { Genres, Meta, PlayIntentButton, useSource } from "./shared";
+import { OpticalArtwork, ambientStyle } from "../aether/OpticalArtwork";
+import { cached } from "../aether/prefetch";
 
 export default function MovieSheet({
   movie,
@@ -33,15 +35,19 @@ export default function MovieSheet({
   const source = useSource(movie.id);
   useEffect(() => {
     const controller = new AbortController();
-    api<Title>(`/api/v1/movies/${idPath(movie.id)}`, {
-      signal: controller.signal,
-    })
-      .then(setDetail)
+    cached<Title>(`/api/v1/movies/${idPath(movie.id)}`)
+      .then((detail) => {
+        if (!controller.signal.aborted) setDetail(detail);
+      })
       .catch((error) => {
         if (!aborted(error)) setError(message(error));
       });
     return () => controller.abort();
   }, [movie.id]);
+  // The list response already carries the palette, so the mood is there before the detail loads.
+  const mood = detail.backdrop_url
+    ? (detail.artwork?.backdrop ?? movie.artwork?.backdrop)
+    : (detail.artwork?.poster ?? movie.artwork?.poster);
   const audio =
     source?.MediaStreams.filter((stream) => stream.Type === "Audio") || [];
   const subtitles =
@@ -57,11 +63,16 @@ export default function MovieSheet({
         <Dialog.Overlay ref={spatial.overlay} className="dialog-overlay" />
         <Dialog.Content
           ref={spatial.panel}
-          className="movie-sheet glass"
+          className="movie-sheet glass ambient-surface"
           aria-describedby="movie-synopsis"
+          style={ambientStyle(mood)}
         >
           <div className="sheet-art">
-            <Artwork src={detail.backdrop_url || detail.poster_url} eager />
+            <OpticalArtwork
+              src={detail.backdrop_url || detail.poster_url}
+              info={mood}
+              eager
+            />
             <div className="sheet-shade" />
           </div>
           <Dialog.Close
@@ -74,14 +85,15 @@ export default function MovieSheet({
             <Dialog.Title>{detail.title}</Dialog.Title>
             <Meta item={detail} source={source} />
             <Genres item={detail} />
-            <button
+            <PlayIntentButton
+              item={detail}
               className="primary-button"
               disabled={Boolean(error)}
               onClick={() => onPlay(detail)}
             >
               <Play size={18} fill="currentColor" />{" "}
               {movie.position_ticks ? "Resume" : "Play"}
-            </button>
+            </PlayIntentButton>
             <Dialog.Description id="movie-synopsis" className="sheet-synopsis">
               {detail.overview || "No synopsis available yet."}
             </Dialog.Description>

@@ -35,7 +35,8 @@ pub async fn titles(s: &AppState, filter: &str, arg: &str) -> Result<Vec<Value>>
     .bind(arg)
     .fetch_all(&s.pool)
     .await?;
-    rows.iter()
+    let mut titles = rows
+        .iter()
         .map(|r| {
             let mut title: Value =
                 serde_json::from_str(r).map_err(|e| AppError::Internal(e.into()))?;
@@ -73,7 +74,9 @@ pub async fn titles(s: &AppState, filter: &str, arg: &str) -> Result<Vec<Value>>
             title["quality"] = json!(quality);
             Ok(title)
         })
-        .collect()
+        .collect::<Result<Vec<Value>>>()?;
+    crate::aether::artwork::attach(s, &mut titles).await?;
+    Ok(titles)
 }
 async fn home(
     State(s): State<AppState>,

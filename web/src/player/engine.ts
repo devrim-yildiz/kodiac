@@ -104,6 +104,8 @@ export class PlaybackEngine {
     readonly mode: StreamMode,
     readonly audioIndex: number | null,
     start: number,
+    // Night mode on the fallback path: the server processes the audio of the video stream.
+    readonly night = false,
   ) {
     const on = (name: keyof HTMLMediaElementEventMap, callback: () => void) => {
       video.addEventListener(name, callback);
@@ -159,12 +161,7 @@ export class PlaybackEngine {
       if (this.disposed) return;
       // Retry format failures once per delivery mode; network errors need a real error.
       if ([3, 4].includes(video.error?.code ?? 0)) {
-        const audio =
-          this.info.MediaStreams.filter((s) => s.Type === "Audio")[
-            this.audioIndex ?? 0
-          ]?.Codec ||
-          this.item.audio_codec ||
-          undefined;
+        const audio = this.audioCodec();
         const next =
           this.mode === "direct" && canBuffer("remux", this.item, audio)
             ? "remux"
@@ -197,6 +194,17 @@ export class PlaybackEngine {
     );
     this.start(start, true);
   }
+  // Night mode re-encodes the audio to AAC whatever the source codec is.
+  private audioCodec() {
+    if (this.night) return "aac";
+    return (
+      this.info.MediaStreams.filter((s) => s.Type === "Audio")[
+        this.audioIndex ?? 0
+      ]?.Codec ||
+      this.item.audio_codec ||
+      undefined
+    );
+  }
   private fail(error: unknown, signal: AbortSignal) {
     if (!signal.aborted && !this.disposed)
       usePlayer.getState().patch({ loading: false, error: message(error) });
@@ -228,15 +236,11 @@ export class PlaybackEngine {
     });
     if (this.audioIndex != null && this.mode !== "direct")
       query.set("audio_index", String(this.audioIndex));
+    if (this.night && this.mode !== "direct") query.set("night", "true");
     const url = `/api/v1/items/${idPath(this.item.id)}/stream?${query}`;
     if (this.mode === "direct") this.video.src = url;
     else {
-      const audio =
-        this.info.MediaStreams.filter((stream) => stream.Type === "Audio")[
-          this.audioIndex ?? 0
-        ]?.Codec ||
-        this.item.audio_codec ||
-        undefined;
+      const audio = this.audioCodec();
       if (!canBuffer(this.mode, this.item, audio) || !MediaSourceClass) {
         usePlayer.getState().patch({
           loading: false,

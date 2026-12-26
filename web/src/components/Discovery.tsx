@@ -3,7 +3,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Search, X, ArrowUpRight } from "lucide-react";
 import { api, message } from "../api";
 import type { Title } from "../types";
-import { Artwork, TitleCard, SectionHeading } from "./shared";
+import { TitleCard, SectionHeading } from "./shared";
+import { OpticalArtwork } from "../aether/OpticalArtwork";
 export interface Hub {
   recently_added: Title[];
   top_rated: Title[];
@@ -60,7 +61,12 @@ export function Curated({
             >
               <div className="collection-art">
                 {c.items.slice(0, 3).map((t) => (
-                  <Artwork key={t.id} src={t.poster_url} title={t.title} />
+                  <OpticalArtwork
+                    key={t.id}
+                    src={t.poster_url}
+                    info={t.artwork?.poster}
+                    title={t.title}
+                  />
                 ))}
               </div>
               <h3>{c.title}</h3>
@@ -260,7 +266,12 @@ export function CommandPalette({
                     onMouseEnter={() => setIndex(n)}
                     onClick={a.run}
                   >
-                    {a.t && <Artwork src={a.t.poster_url} />}
+                    {a.t && (
+                      <OpticalArtwork
+                        src={a.t.poster_url}
+                        info={a.t.artwork?.poster}
+                      />
+                    )}
                     <span>
                       <strong>{a.label}</strong>
                       <small>{a.t?.year || a.group}</small>

@@ -43,6 +43,15 @@ pub async fn jellyfin(
     extract(&state, &id, index).await
 }
 async fn extract(state: &AppState, id: &str, index: u64) -> Result<Response> {
+    extract_as(state, id, index, false).await
+}
+/// Serve an embedded ASS/SSA track unchanged so the browser can render its styling.
+///
+/// Same bounds as the WebVTT path: one of two subtitle slots, 8 MiB, 30 seconds.
+pub async fn ass(state: &AppState, id: &str, index: u64) -> Result<Response> {
+    extract_as(state, id, index, true).await
+}
+async fn extract_as(state: &AppState, id: &str, index: u64, ass: bool) -> Result<Response> {
     let item = db::item(&state.pool, id).await?;
     let streams: Vec<Value> = serde_json::from_str(&item.streams_json).unwrap_or_default();
     let stream = streams
@@ -52,6 +61,14 @@ async fn extract(state: &AppState, id: &str, index: u64) -> Result<Response> {
     if !is_text(stream["codec_name"].as_str().unwrap_or("")) {
         return Err(AppError::BadRequest(
             "bitmap subtitles require a native player".into(),
+        ));
+    }
+    if ass
+        && (!matches!(stream["codec_name"].as_str(), Some("ass" | "ssa"))
+            || !stream["external_path"].is_null())
+    {
+        return Err(AppError::BadRequest(
+            "this track has no ASS styling; use the WebVTT route".into(),
         ));
     }
     let _permit = state
@@ -83,7 +100,7 @@ async fn extract(state: &AppState, id: &str, index: u64) -> Result<Response> {
                 format!("0:{index}")
             },
             "-f",
-            "webvtt",
+            if ass { "ass" } else { "webvtt" },
             "pipe:1",
         ])
         .spawn()
@@ -105,7 +122,14 @@ async fn extract(state: &AppState, id: &str, index: u64) -> Result<Response> {
     let _ = child.wait().await;
     Ok((
         [
-            ("content-type", "text/vtt; charset=utf-8"),
+            (
+                "content-type",
+                if ass {
+                    "text/x-ssa; charset=utf-8"
+                } else {
+                    "text/vtt; charset=utf-8"
+                },
+            ),
             ("cache-control", "private, max-age=3600"),
         ],
         result?,

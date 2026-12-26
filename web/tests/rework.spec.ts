@@ -224,9 +224,7 @@ test("touch player menus stay in the viewport and settings expose every category
   await page
     .getByRole("button", { name: "Playback settings", exact: true })
     .tap();
-  await page
-    .getByRole("menuitem", { name: "Audio & subtitles", exact: true })
-    .tap();
+  await page.getByRole("menuitem", { name: /^Subtitles:/ }).tap();
   const menu = await page.getByRole("menu").boundingBox();
   expect(menu!.x).toBeGreaterThanOrEqual(0);
   expect(menu!.x + menu!.width).toBeLessThanOrEqual(390);

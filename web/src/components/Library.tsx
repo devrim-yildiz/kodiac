@@ -3,7 +3,8 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, ArrowRight, Play } from "lucide-react";
 import type { Title } from "../types";
 import { formatTime, idPath } from "../types";
-import { Artwork, Empty, SectionHeading, TitleCard } from "./shared";
+import { Empty, PlayIntentButton, SectionHeading, TitleCard } from "./shared";
+import { OpticalArtwork } from "../aether/OpticalArtwork";
 
 export function ContinueWatching({
   items,
@@ -45,14 +46,20 @@ export function ContinueWatching({
             ? Math.min(100, (seconds / item.runtime_seconds) * 100)
             : 0;
           return (
-            <button
+            <PlayIntentButton
+              item={item}
               className="resume-card"
               key={item.id}
               onClick={() => onPlay(item)}
               aria-label={`Resume ${item.title}`}
             >
               <div className="resume-image">
-                <Artwork
+                <OpticalArtwork
+                  info={
+                    item.kind === "episode"
+                      ? item.artwork?.poster
+                      : item.artwork?.backdrop
+                  }
                   src={`/api/v1/items/${idPath(item.id)}/${item.kind === "episode" ? "poster" : "backdrop"}`}
                   title={item.title}
                 />
@@ -77,7 +84,7 @@ export function ContinueWatching({
               </div>
               <h3>{item.show_title || item.title}</h3>
               <p>{item.show_title ? item.title : item.year}</p>
-            </button>
+            </PlayIntentButton>
           );
         })}
       </div>

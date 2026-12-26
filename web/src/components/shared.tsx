@@ -1,55 +1,23 @@
 import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { ArrowRight, Film, LoaderCircle, Play, Star, Tv } from "lucide-react";
-import { api, aborted, message } from "../api";
+import { aborted, message } from "../api";
+import { OpticalArtwork } from "../aether/OpticalArtwork";
+import { cached, useAetherPrefetch } from "../aether/prefetch";
 import type { Source, Title } from "../types";
 import { idPath, runtime } from "../types";
 
-export function Artwork({
-  src,
-  title = "",
-  className = "",
-  eager = false,
-}: {
-  src?: string | null;
-  title?: string;
-  className?: string;
-  eager?: boolean;
-}) {
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    if (!failed || !src) return;
-    const t = setTimeout(() => {
-      setRetry((n) => n + 1);
-      setFailed(false);
-    }, 15000);
-    return () => clearTimeout(t);
-  }, [failed, src]);
-  useEffect(() => setFailed(false), [src]);
+/** A button that starts playback; resting on it prewarms the item (see useAetherPrefetch). */
+export function PlayIntentButton({
+  item,
+  children,
+  ...props
+}: { item: Title } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const intent = useAetherPrefetch(item, true);
   return (
-    <div
-      className={`artwork ${className} ${!src || failed ? "artwork-empty" : ""}`}
-    >
-      {src && !failed ? (
-        <img
-          src={
-            retry
-              ? `${src}${src.includes("?") ? "&" : "?"}artwork_retry=${retry}`
-              : src
-          }
-          alt=""
-          loading={eager ? "eager" : "lazy"}
-          decoding="async"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <div className="artwork-fallback">
-          <span className="artwork-preparing">No artwork</span>
-          {title && <span>{title}</span>}
-        </div>
-      )}
-    </div>
+    <button {...props} {...intent}>
+      {children}
+    </button>
   );
 }
 export function Loading({
@@ -108,10 +76,10 @@ export function useSource(id?: string) {
     setSource(null);
     if (!id) return;
     const controller = new AbortController();
-    api<{ MediaSources: Source[] }>(`/Items/${idPath(id)}/PlaybackInfo`, {
-      signal: controller.signal,
-    })
-      .then((data) => setSource(data.MediaSources[0] || null))
+    cached<{ MediaSources: Source[] }>(`/Items/${idPath(id)}/PlaybackInfo`)
+      .then((data) => {
+        if (!controller.signal.aborted) setSource(data.MediaSources[0] || null);
+      })
       .catch(() => {});
     return () => controller.abort();
   }, [id]);
@@ -159,15 +127,18 @@ export function TitleCard({
   item: Title;
   onOpen: (item: Title) => void;
 }) {
+  const intent = useAetherPrefetch(item);
   return (
     <button
       className="title-card group"
       data-title-id={item.id}
       onClick={() => onOpen(item)}
       aria-label={`Details for ${item.title}`}
+      {...intent}
     >
       <div className="poster-wrap">
-        <Artwork
+        <OpticalArtwork
+          info={item.artwork?.poster}
           src={
             item.poster_url ||
             (item.kind === "show"

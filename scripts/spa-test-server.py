@@ -29,6 +29,59 @@ def artwork(path, title, color, landscape=False):
 <text x="{width*.08}" y="{height*.91}" font-family="sans-serif" font-weight="600" font-size="{width*.075}" fill="#ebe8d9" letter-spacing="{width*.007}">{title.upper()}</text></svg>''')
 
 
+def srt_time(seconds):
+    ms = round(seconds * 1000)
+    return f'{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}'
+
+
+def aether_fixture(conn, media, library, item):
+    """AETHER: an anime series as real Matroska with Japanese and German audio and three
+    untitled German subtitle tracks (full dialogue, positioned ASS signs with an embedded
+    font, SDH), plus JPEG artwork. Roles must be found from content alone."""
+    work = media.parent
+    season = media / 'Anime' / 'Sternenfahrt' / 'Season 1'
+    season.mkdir(parents=True, exist_ok=True)
+    runtime = 720
+    (work / 'full.srt').write_text(''.join(f'{n + 1}\n{srt_time(n * 2.3 + 1)} --> {srt_time(n * 2.3 + 2.8)}\nDas ist Dialogzeile {n}.\n\n' for n in range(300)))
+    (work / 'sdh.srt').write_text(''.join(f'{n + 1}\n{srt_time(n * 2.3 + 1)} --> {srt_time(n * 2.3 + 2.8)}\n{"[Tür knallt]" if n % 6 == 0 else f"Das ist Dialogzeile {n}."}\n\n' for n in range(300)))
+    def ass_time(s): return f'{int(s // 3600)}:{int(s // 60) % 60:02}:{s % 60:05.2f}'
+    (work / 'signs.ass').write_text('[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Sign,DejaVu Sans,44,&H0000FFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,8,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n' + ''.join(f'Dialogue: 0,{ass_time(n * 48 + 0.5)},{ass_time(n * 48 + 44)},Sign,,0,0,0,,{{\\pos(320,70)\\c&H00FF00&}}SCHILD {n}\n' for n in range(15)))
+    first = season / 'Sternenfahrt - S01E01.mkv'
+    font = next((f for f in [os.environ.get('KODIAC_TEST_FONT', ''), '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', '/usr/share/fonts/dejavu/DejaVuSans.ttf', '/usr/share/fonts/TTF/DejaVuSans.ttf', '/System/Library/Fonts/Supplemental/Arial.ttf'] if f and os.path.isfile(f)), None)
+    command = ['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000', '-i', str(work / 'full.srt'), '-i', str(work / 'signs.ass'), '-i', str(work / 'sdh.srt'),
+               '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3', '-map', '4', '-map', '5', '-t', str(runtime), '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '24', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '64k', '-c:s:0', 'srt', '-c:s:1', 'ass', '-c:s:2', 'srt',
+               '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=ger', '-disposition:a:0', 'default', '-disposition:a:1', '0',
+               '-metadata:s:s:0', 'language=ger', '-metadata:s:s:1', 'language=ger', '-metadata:s:s:2', 'language=ger', '-disposition:s:0', '0', '-disposition:s:1', '0', '-disposition:s:2', '0']
+    if font: command += ['-attach', font, '-metadata:s:t:0', 'mimetype=application/x-truetype-font', '-metadata:s:t:0', 'filename=DejaVuSans.ttf']
+    subprocess.run(command + [str(first)], check=True)
+    second = season / 'Sternenfahrt - S01E02.mkv'
+    os.link(first, second)
+    probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=index,codec_name,codec_type,width,height,channels,sample_rate:stream_tags=language,title:stream_disposition=default,forced', '-of', 'json', str(first)], check=True, capture_output=True).stdout)
+    streams = json.dumps([s for s in probe['streams'] if s['codec_type'] != 'attachment'], separators=(',', ':'))
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'gradients=s=600x900:c0=0x2b4a8c:c1=0xd9742b:x0=0:y0=0:x1=600:y1=900', '-frames:v', '1', str(media / 'sternenfahrt.jpg')], check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'gradients=s=1600x900:c0=0x2b4a8c:c1=0xd9742b:x0=0:y0=0:x1=1600:y1=900', '-frames:v', '1', str(media / 'sternenfahrt-wide.jpg')], check=True)
+    for episode, path, title in [(1, first, 'Aufbruch'), (2, second, 'Zwischen den Sternen')]:
+        item(f'sternenfahrt-1-{episode}', title, 'northstar', path, 'Sternenfahrt', 1, episode)
+        conn.execute("UPDATE media_items SET is_anime=1,container='mkv',runtime_seconds=?,streams_json=?,size_bytes=?,poster_path=?,backdrop_path=?,added_at=3000 WHERE id=?",
+                     (runtime, streams, first.stat().st_size, str(media / 'sternenfahrt.jpg'), str(media / 'sternenfahrt-wide.jpg'), f'sternenfahrt-1-{episode}'))
+    conn.execute("UPDATE shows SET poster_path=?,backdrop_path=? WHERE title='Sternenfahrt'", (str(media / 'sternenfahrt.jpg'), str(media / 'sternenfahrt-wide.jpg')))
+
+
+def wait_for_analysis(db, process):
+    """Wait until the background worker classified the AETHER series and hashed its artwork.
+    A binary without migration 0010 has no such tables; then there is nothing to wait for."""
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and process.poll() is None:
+        try:
+            conn = sqlite3.connect(db)
+            done = conn.execute("SELECT (SELECT count(*) FROM subtitle_analysis WHERE media_item_id LIKE 'sternenfahrt-%'),(SELECT count(*) FROM artwork_palettes WHERE path LIKE '%sternenfahrt%')").fetchone()
+            conn.close()
+            if done[0] >= 2 and done[1] >= 2: return
+        except sqlite3.OperationalError as error:
+            if 'no such table' in str(error): return
+        time.sleep(.2)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='kodiac-spa-fixture-') as directory:
         root = Path(directory)
@@ -107,7 +160,7 @@ def main():
                 os.link(film,media / 'Afterlight.trailer.mp4')
                 subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=frequency=220:duration=4','-q:a','5',str(media / 'theme.mp3')],check=True)
                 anime = media / 'Anime'
-                anime.mkdir()
+                anime.mkdir(exist_ok=True)
                 os.link(film, anime / 'Orbit.mp4')
                 conn.execute("UPDATE media_items SET is_anime=1,path=? WHERE id='movie-0001'", (str(anime / 'Orbit.mp4'),))
                 for identifier, source in conn.execute("SELECT id,path FROM media_items WHERE series_name='Northstar'"):
@@ -115,14 +168,16 @@ def main():
                 conn.execute("UPDATE media_items SET is_anime=1,path=? || '/' || id || '.mp4' WHERE series_name='Northstar'", (str(anime),))
                 conn.execute("UPDATE media_items SET episode_label='2-3',episode_end=3 WHERE id='northstar-1-2'")
                 conn.execute("UPDATE media_items SET episode_label='3.5' WHERE id='northstar-1-3'")
+                aether_fixture(conn, media, library, item)
                 conn.commit(); conn.close()
+                wait_for_analysis(db, process)
                 class Ready(http.server.BaseHTTPRequestHandler):
                     def do_GET(self):
                         self.send_response(200); self.end_headers(); self.wfile.write(b'ready')
                     def log_message(self, *_): pass
                 readiness=http.server.ThreadingHTTPServer((BIND,PORT+1),Ready)
                 threading.Thread(target=readiness.serve_forever,daemon=True).start()
-                print(f'SPA fixture ready at http://127.0.0.1:{PORT} (5,200 films + 2 shows).', flush=True)
+                print(f'SPA fixture ready at http://127.0.0.1:{PORT} (5,200 films + 3 shows).', flush=True)
                 process.wait()
             finally:
                 stop()

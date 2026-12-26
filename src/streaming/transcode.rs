@@ -80,7 +80,86 @@ pub async fn serve_selected(
     start_seconds: f64,
     audio_index: Option<usize>,
 ) -> Result<Response> {
-    serve_output(state, path, transcode, start_seconds, audio_index, false).await
+    serve_output(
+        state,
+        path,
+        transcode,
+        start_seconds,
+        audio_index,
+        Shape::Video,
+        None,
+    )
+    .await
+}
+/// Like [`serve_selected`], with an optional audio filter chain (night mode).
+///
+/// A filter forces AAC encoding of the audio; in remux mode the video stays `-c:v copy`.
+pub async fn serve_processed(
+    state: &AppState,
+    path: &Path,
+    transcode: bool,
+    start_seconds: f64,
+    audio_index: Option<usize>,
+    audio_filter: Option<String>,
+) -> Result<Response> {
+    serve_output(
+        state,
+        path,
+        transcode,
+        start_seconds,
+        audio_index,
+        Shape::Video,
+        audio_filter,
+    )
+    .await
+}
+/// Encode one audio stream to stereo AAC in fragmented MP4 without any video.
+///
+/// Used for seamless audio switching: the browser keeps its video element and
+/// plays this stream in a second element. The seek is sample-accurate because
+/// the audio is decoded, so `x-media-start-seconds` equals `start_seconds`.
+/// Admission uses the separate auxiliary-audio budget, not the transcode budget.
+pub async fn serve_audio(
+    state: &AppState,
+    path: &Path,
+    start_seconds: f64,
+    audio_index: usize,
+    audio_filter: Option<String>,
+) -> Result<Response> {
+    serve_output(
+        state,
+        path,
+        false,
+        start_seconds,
+        Some(audio_index),
+        Shape::AudioOnly,
+        audio_filter,
+    )
+    .await
+}
+/// Arguments that encode the selected audio to stereo AAC, optionally through a filter chain.
+pub fn audio_encode_args(audio_filter: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(filter) = audio_filter {
+        args.extend(["-af".to_owned(), filter.to_owned()]);
+    }
+    args.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000"].map(str::to_owned));
+    args
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// Fragmented MP4 with video and one audio stream.
+    Video,
+    /// One six-second MPEG-TS segment.
+    Segment,
+    /// Fragmented MP4 with one audio stream only.
+    AudioOnly,
+}
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 /// Encode one six-second H.264/AAC MPEG-TS segment starting at the requested time.
 pub async fn serve_segment(
@@ -89,7 +168,16 @@ pub async fn serve_segment(
     start_seconds: f64,
     audio_index: Option<usize>,
 ) -> Result<Response> {
-    serve_output(state, path, true, start_seconds, audio_index, true).await
+    serve_output(
+        state,
+        path,
+        true,
+        start_seconds,
+        audio_index,
+        Shape::Segment,
+        None,
+    )
+    .await
 }
 async fn serve_output(
     state: &AppState,
@@ -97,20 +185,30 @@ async fn serve_output(
     transcode: bool,
     start_seconds: f64,
     audio_index: Option<usize>,
-    segment: bool,
+    shape: Shape,
+    audio_filter: Option<String>,
 ) -> Result<Response> {
     let effective = crate::api::v1::settings::effective(state).await?;
     let state = &effective;
-    let permit = state
-        .transcodes
+    let segment = shape == Shape::Segment;
+    let audio_only = shape == Shape::AudioOnly;
+    let budget = if audio_only {
+        &state.aether.aux_audio
+    } else {
+        &state.transcodes
+    };
+    let permit = budget
         .clone()
         .try_acquire_owned()
         .map_err(|_| AppError::Busy)?;
-    let origin = if !transcode && start_seconds > 0.0 {
-        remux_origin(state, path, start_seconds).await?
-    } else {
-        start_seconds
-    };
+    // A copy seek starts at a keyframe before the requested time. The probe that finds
+    // that origin runs while FFmpeg starts instead of delaying it; both must succeed.
+    let origin_probe = (!transcode && !audio_only && start_seconds > 0.0).then(|| {
+        let (state, path) = (state.clone(), path.to_owned());
+        AbortOnDrop(tokio::spawn(async move {
+            remux_origin(&state, &path, start_seconds).await
+        }))
+    });
     let backends = if transcode {
         super::hardware::discover(state).await
     } else {
@@ -138,8 +236,24 @@ async fn serve_output(
         if start_seconds > 0.0 {
             command.args(["-ss", &format!("{start_seconds:.6}")]);
         }
-        command.arg("-i").arg(path).args(mapping_args(audio_index));
-        if transcode {
+        command.arg("-i").arg(path);
+        if audio_only {
+            command.args([
+                "-map".to_owned(),
+                format!("0:a:{}", audio_index.unwrap_or(0)),
+                "-vn".into(),
+                "-sn".into(),
+                "-dn".into(),
+                "-map_metadata".into(),
+                "-1".into(),
+            ]);
+            command.args(audio_encode_args(audio_filter.as_deref()));
+        } else {
+            command.args(mapping_args(audio_index));
+        }
+        if audio_only {
+            // Codec arguments were added together with the mapping above.
+        } else if transcode {
             let mut args = backend.output_args();
             if backend == super::hardware::Backend::Software {
                 let settings = crate::api::v1::settings::values(state).await?;
@@ -151,6 +265,13 @@ async fn serve_output(
                 }
             }
             command.args(args);
+            if let Some(filter) = &audio_filter {
+                command.args(["-af", filter, "-ac", "2"]);
+            }
+        } else if audio_filter.is_some() {
+            // Night mode on the remux path: packets of the video are still copied.
+            command.args(["-c:v", "copy"]);
+            command.args(audio_encode_args(audio_filter.as_deref()));
         } else {
             command.args(["-c", "copy"]);
         }
@@ -212,6 +333,17 @@ async fn serve_output(
         );
     }
     let (mut child, mut stdout, initial, backend) = initialized.ok_or(AppError::Pipeline)?;
+    let origin = match origin_probe {
+        Some(mut probe) => match (&mut probe.0).await {
+            Ok(Ok(origin)) => origin,
+            _ => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(AppError::Pipeline);
+            }
+        },
+        None => start_seconds,
+    };
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, io::Error>>(4);
     let shutdown = state.shutdown.clone();
     let max_duration = Duration::from_secs(state.config.transcode_max_seconds);
@@ -251,10 +383,17 @@ async fn serve_output(
     let stream = futures_util::stream::once(async { Ok::<_, io::Error>(Bytes::from(initial)) })
         .chain(ReceiverStream::new(rx));
     Response::builder()
-        .header("x-transcode-backend", backend.name())
+        .header(
+            "x-transcode-backend",
+            if audio_only { "audio" } else { backend.name() },
+        )
         .header(
             "content-type",
-            if segment { "video/mp2t" } else { "video/mp4" },
+            match shape {
+                Shape::Segment => "video/mp2t",
+                Shape::AudioOnly => "audio/mp4",
+                Shape::Video => "video/mp4",
+            },
         )
         .header("cache-control", "no-store")
         .header("accept-ranges", "none")
@@ -333,5 +472,9 @@ mod tests {
         assert!(mapping_args(None).contains(&"0:a:0?".into()));
         assert!(!has_media_fragment(b"\0\0\0\x10ftypisom0000"));
         assert!(has_media_fragment(b"\0\0\0\x09mdatx"));
+        let night = audio_encode_args(Some("anull"));
+        assert_eq!(&night[..2], ["-af", "anull"]);
+        assert!(night.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(!audio_encode_args(None).contains(&"-af".to_owned()));
     }
 }

@@ -73,6 +73,10 @@ Fresh Unix database files are created with mode 0600; existing modes are preserv
 | `playback_sessions` | Legacy account-scoped progress adapter |
 | `collections` and join tables | Movie/show groupings |
 | `tmdb_jobs`, `frame_jobs` | Durable metadata and fallback-artwork jobs |
+| `subtitle_track_roles`, `subtitle_analysis` | Classified role and cue statistics per subtitle stream |
+| `playback_rules` | Per-profile audio, subtitle and night-mode rules at global, genre and series scope |
+| `artwork_palettes` | ThumbHash and contrast-checked palette per artwork file |
+| `media_container_status` | Read-only container diagnosis per source file |
 
 Triggers synchronize source records into relational rows and map legacy playback
 to default profiles. Migrations preserve source IDs; multiple files for an episode
@@ -187,3 +191,40 @@ uses one unambiguous TMDB Absolute episode group; incomplete or ambiguous mappin
 stay unassigned. Fractional/range ordering drives native next-episode discovery.
 Both browser discovery and Jellyfin expose the mixed Anime collection; unknown
 seasons remain separate from specials.
+
+## Autopilot (AETHER)
+
+`src/aether` and `src/api/v1/aether.rs` add track classification, server-side
+track selection, artwork placeholders and container diagnosis; the design record
+is [AETHER.md](AETHER.md). In short:
+
+- The artwork worker role also runs `aether::worker::run_once`: it classifies
+  subtitle tracks (sidecars are read directly, embedded text tracks are
+  extracted in one bounded FFmpeg pass), inspects container structure with a few
+  header reads, and decodes artwork with FFmpeg to compute a ThumbHash and
+  palette. None of this runs in the scan path and nothing is written to the
+  media root. Pending work is derived from missing rows, so it resumes after a
+  restart without a job table.
+- `GET /api/v1/items/{id}/autopilot` resolves audio and subtitles for a profile
+  from `playback_rules` (series, then genre, then global), the 0008 account
+  preference and the stored roles. `POST …/autopilot/choice` stores a manual
+  change as a learned series rule. Rules are edited through
+  `/api/v1/profiles/{id}/playback-rules`.
+- `GET /api/v1/items/{id}/audio` supervises an audio-only AAC stream with the
+  same supervisor as remux, on its own admission budget (twice the transcode
+  limit, between 2 and 16). `night=true` on that route or on the stream route
+  inserts the night-mode filter chain; video packets are still copied.
+- `POST /api/v1/items/{id}/prewarm` reads the first and last 256 KiB of a file
+  into the OS cache, keeps at most eight handles and allows twelve requests per
+  account in ten seconds.
+- `GET /api/v1/items/{id}/subtitles/{index}/ass` returns an embedded ASS track
+  unchanged; `/fonts` and `/fonts/{n}` serve embedded font attachments from a
+  bounded cache under the metadata directory.
+- Catalog list and detail responses carry `artwork.poster` and
+  `artwork.backdrop` (hash and palette) when they have been computed.
+- The remux seek-origin probe runs concurrently with FFmpeg start-up.
+
+The schema has no per-library permission. Every route above requires a session,
+resolves profiles through the session's account (another account's profile is
+404), requires an available item whose canonical path is inside the media root,
+and gates library hints behind the administrator flag.

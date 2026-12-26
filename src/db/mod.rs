@@ -16,7 +16,7 @@ use crate::{
 };
 use serde::Serialize;
 use sqlx::{
-    SqlitePool,
+    Connection, Executor, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::time::Duration;
@@ -43,6 +43,17 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),
     }
+    // SQLx does not lock SQLite migrations across separate processes.
+    let mut lock_path = config.db_path.as_os_str().to_os_string();
+    lock_path.push(".migration-lock");
+    let mut migration_lock = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(lock_path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(120)),
+    )
+    .await?;
+    migration_lock.execute("BEGIN IMMEDIATE").await?;
     let options = SqliteConnectOptions::new()
         .filename(&config.db_path)
         .create_if_missing(true)
@@ -59,6 +70,7 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         .connect_with(options)
         .await?;
     sqlx::migrate!().run(&pool).await?;
+    migration_lock.execute("COMMIT").await?;
     crate::scanner::reclassify_anime(&pool).await?;
     sqlx::query("INSERT OR IGNORE INTO settings(key,value) VALUES ('server_id', ?)")
         .bind(uuid::Uuid::new_v4().simple().to_string())

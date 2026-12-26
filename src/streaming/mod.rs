@@ -41,6 +41,8 @@ pub struct StreamQuery {
     /// Jellyfin Static flag; false requests a remux by default.
     #[serde(rename = "Static")]
     pub direct: Option<bool>,
+    /// Night mode: process the audio for dialogue and lower dynamic range; video is never re-encoded for it.
+    pub night: Option<bool>,
 }
 /// The DB is an index, never permission to read outside the configured media root.
 pub async fn safe_path(state: &AppState, path: &str) -> Result<PathBuf> {
@@ -92,12 +94,23 @@ pub async fn stream(
         } else {
             "direct"
         });
-    // A byte-for-byte file response cannot select a server-side audio track.
-    let mode = if mode == "direct" && audio_index.is_some() {
-        if matches!(
-            selected_codec,
-            None | Some("aac" | "mp3" | "ac3" | "eac3" | "alac")
-        ) && matches!(item.video_codec.as_deref(), Some("h264" | "hevc" | "av1"))
+    let night = query.night == Some(true);
+    let night_filter = night.then(|| {
+        crate::aether::night::filter(
+            audio
+                .get(audio_index.unwrap_or(0))
+                .and_then(|s| s["channels"].as_u64()),
+        )
+    });
+    // A byte-for-byte file response cannot select or process a server-side audio track.
+    let mode = if mode == "direct" && (audio_index.is_some() || night) {
+        // Night mode re-encodes the audio, so only the video codec decides whether packets can be copied.
+        if (night
+            || matches!(
+                selected_codec,
+                None | Some("aac" | "mp3" | "ac3" | "eac3" | "alac")
+            ))
+            && matches!(item.video_codec.as_deref(), Some("h264" | "hevc" | "av1"))
         {
             "remux"
         } else {
@@ -119,16 +132,25 @@ pub async fn stream(
             }
             if mode == "remux"
                 && (!matches!(item.video_codec.as_deref(), Some("h264" | "hevc" | "av1"))
-                    || !matches!(
-                        selected_codec,
-                        None | Some("aac" | "mp3" | "ac3" | "eac3" | "alac")
-                    ))
+                    || (!night
+                        && !matches!(
+                            selected_codec,
+                            None | Some("aac" | "mp3" | "ac3" | "eac3" | "alac")
+                        )))
             {
                 return Err(AppError::BadRequest(
                     "codecs cannot be remuxed to MP4; use mode=transcode".into(),
                 ));
             }
-            transcode::serve_selected(&state, &path, mode == "transcode", start, audio_index).await
+            transcode::serve_processed(
+                &state,
+                &path,
+                mode == "transcode",
+                start,
+                audio_index,
+                night_filter,
+            )
+            .await
         }
         _ => Err(AppError::BadRequest(
             "mode must be direct, remux, or transcode".into(),

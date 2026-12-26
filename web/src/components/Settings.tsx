@@ -10,6 +10,7 @@ import {
   Plus,
 } from "lucide-react";
 import { api, message } from "../api";
+import { AutopilotSettings, LibraryHints } from "../aether/AutopilotSettings";
 import { useSession } from "../store";
 import type { Preferences, User } from "../types";
 
@@ -522,23 +523,13 @@ export function Settings({
                   ))}
                 </select>
               </label>
-              <label>
-                Subtitles
-                <select
-                  disabled={!p || busy}
-                  value={p?.subtitle_mode || "off"}
-                  onChange={(e) => updateP({ subtitle_mode: e.target.value })}
-                >
-                  <option value="off">Off</option>
-                  <option value="forced">Forced only</option>
-                  <option value="always">Always on</option>
-                </select>
-              </label>
               <p className="field-hint">
-                Audio and subtitle tracks can also be changed in the player.
+                Kodiac picks the audio track in this language when a title has
+                one.
               </p>
             </div>
           )}
+          {tab === "playback" && <AutopilotSettings />}
           {tab === "metadata" && (
             <div className="settings-fields settings-group">
               <p>
@@ -695,6 +686,7 @@ export function Settings({
                   {stats?.metadata_pending ?? "—"} metadata jobs pending
                 </p>
               </div>
+              <LibraryHints />
               <details>
                 <summary>Storage details</summary>
                 <p>Artwork path</p>
