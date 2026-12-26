@@ -1,0 +1,2 @@
+# Gleiche Zeilenenden auf allen Systemen: sqlx prueft Migrationen bytegenau.
+* text=auto eol=lf
