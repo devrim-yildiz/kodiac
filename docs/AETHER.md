@@ -244,7 +244,7 @@ The interface language stays English, as recorded in `PRODUCT.md`.
 
 - Cache remux (5.3) and keyframe index (6.2).
 - A library ACL (section 2).
-- Bitmap subtitle rendering, HDR tone mapping, adaptive bitrate: unchanged.
+- Adaptive bitrate: unchanged. (PGS rendering and HDR tone mapping exist outside Autopilot.)
 - Autopilot for Jellyfin clients.
 - Machine-learning or network-based language or role detection.
 - Per-genre rule editor UI. The rule scope exists in the API and resolver

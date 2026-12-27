@@ -50,7 +50,8 @@ Safari playback needs real-device validation beyond these timing rules.
 HLS is stateless VOD with independently encoded six-second MPEG-TS segments and
 discontinuity markers. It has no adaptive ladder, shared on-disk segment cache or
 cross-request encoder session. Subtitle extraction has its own two-process budget;
-supported text codecs become bounded WebVTT. Bitmap subtitles are not burned in.
+supported text codecs become bounded WebVTT. Blu-ray (PGS) tracks are served
+unchanged in three-minute passages and drawn by the web player; nothing is burned in.
 
 ## SQLite pool and relational catalog
 
@@ -98,8 +99,19 @@ One asynchronous TMDB worker consumes SQLite jobs. API and image requests share
 a four-token bucket replenished at four requests per second; HTTP 429 applies
 Retry-After to the shared budget. Durable retries and revision checks avoid losing
 pending work or applying stale enrichment. Local metadata/artwork remains preferred.
+A title is only assigned when one of its names matches the file: the search answer
+itself, then alternative and translated titles of the first three results. If a movie's
+folder does not match, its file name is tried; if a series does not match, its folder.
+Series parts whose files carry different names but resolve to the same TMDB series are
+joined unless both hold the same episode; `series_aliases` keeps that across rescans. `PUT
+/api/v1/match/{id}` lets an administrator name the TMDB entry; for movies the choice is kept
+in `chosen_titles` and outranks file names and NFO titles.
 A separate FFmpeg worker generates missing artwork. Neither worker requires a key
 for basic local library operation.
+
+Cards ask for `size=small` (440 px) and full-width pictures on phones for `size=medium`
+(1280 px). FFmpeg makes these copies in the background, two at a time, in `small/` of the metadata
+directory; until a copy exists the original is served.
 
 ## Browser catalog and persistent playback
 

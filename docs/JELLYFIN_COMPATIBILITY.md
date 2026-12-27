@@ -1,22 +1,27 @@
 # Jellyfin compatibility
 
 Kodiac implements a selected HTTP contract, not the Jellyfin server or its plugin
-system. Routes are case-sensitive. Configure clients with the server base URL
+system. Path case, camelCase query names and the `/emby` and
+`/jellyfin` prefixes are accepted, and identifiers may be written with or without dashes. Configure clients with the server base URL
 (for example `http://server:8097`), without an `/api/v1` suffix. The compatibility
 `Version` field is 10.10.7; `ServerVersion` identifies the actual Kodiac release.
-It does not claim to run Jellyfin itself. Discovery is HTTP identity discovery;
-UDP broadcast discovery is not implemented.
+It does not claim to run Jellyfin itself. Apps in the same network find the server
+through UDP port 7359 ("Who is JellyfinServer?"). Only private addresses are answered,
+and only when Kodiac does not bind to loopback.
 
 ## Supported routes
 
 GET routes also accept HEAD through Axum where applicable. All routes below
-require authentication except the three explicitly public routes.
+require authentication except those marked public.
 
 | Method | Path | Behavior |
 | --- | --- | --- |
 | GET | `/System/Info/Public` | Public identity, product and version |
 | GET | `/Users/Public` | Public empty user list |
 | POST | `/Users/AuthenticateByName` | Public account login and access token |
+| GET, POST | `/QuickConnect/Enabled`, `/QuickConnect/Initiate`, `/QuickConnect/Connect` | Public: a device asks for a six-digit code and waits |
+| POST | `/QuickConnect/Authorize` | A signed-in account lets the device in |
+| POST | `/Users/AuthenticateWithQuickConnect` | Public: trades the confirmed secret for a token, once |
 | GET | `/System/Info` | Authenticated identity |
 | GET | `/Users/Me`, `/Users/{id}` | Authenticated account only |
 | GET | `/UserViews`, `/Users/{id}/Views` | Movies and Series UserViews |
@@ -24,7 +29,9 @@ require authentication except the three explicitly public routes.
 | GET | `/Items/{id}`, `/Users/{user_id}/Items/{id}` | Item metadata and resume data |
 | GET | `/Shows/{id}/Seasons`, `/Shows/{id}/Episodes` | Television hierarchy |
 | GET, POST | `/Items/{id}/PlaybackInfo` | Media sources and device-profile negotiation |
-| GET | `/Items/{id}/Images/Primary`, `/Items/{id}/Images/Backdrop` | Contained artwork; `/0` aliases supported |
+| GET | `/Items/{id}/Images/Primary`, `/Items/{id}/Images/Backdrop` | Contained artwork; `/0` aliases supported; a `maxWidth` or `fillWidth` up to 440 gets a small copy |
+| GET | `/Items/{id}/Images/Logo`, `/Items/{person}/Images/Primary` | Title lettering and portraits from TMDB |
+| GET | `/Items/{person}`, `/Items?PersonIds=` | A person and their titles; `GenreIds` filters by genre |
 | GET | `/Videos/{id}/stream`, `/Videos/{id}/stream.mp4` | Original, remux or conversion output |
 | GET | `/Videos/{id}/master.m3u8`, `/Videos/{id}/hls/{segment}` | Fixed-rendition VOD HLS |
 | GET | `/Videos/{id}/{source}/Subtitles/{index}/Stream.vtt` | Text subtitle extraction |
@@ -82,7 +89,7 @@ not a substitute for testing released client versions on hardware.
 | Safari | fMP4 generation and timestamp-origin handling implemented | Real AAC/fMP4 playback and seek validation |
 
 Unsupported areas include administration APIs, plugins, live TV, DVR, remote
-control, adaptive streaming ladders, full HDR/Dolby Vision tone mapping and bitmap
+control, adaptive streaming ladders, Dolby Vision profile 5 tone mapping and bitmap
 subtitle burn-in. Report client version, platform, sanitized profile and observed
 endpoint behavior when filing compatibility issues. Never attach tokens or media URLs
 with query credentials.

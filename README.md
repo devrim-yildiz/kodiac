@@ -34,6 +34,9 @@ build the frontend or run its development server.
 - **Jellyfin API subset.** Server identity, login, Movies/Series views, navigation,
   PlaybackInfo and resume reporting support compatible client workflows. Infuse
   and Swiftfin device validation remains outstanding; see the compatibility matrix.
+- **Made for the living room.** Title lettering, cast portraits, film series pages,
+  "Surprise me", search in plain words ("funny 90s"), watching together, dialogue search,
+  sign-in for TVs by code, viewing statistics and a rating map of every series.
 - **Persistent playback UI.** A shared player survives catalog navigation. TanStack
   Virtual bounds rendered catalog rows; motion and ambient artwork respect the
   existing client controls.
@@ -52,7 +55,8 @@ media before the HTTP success response; initialization failure tries the next
 backend. Failure after streaming has begun ends that response. Remuxing consumes
 the same concurrency budget as conversion. Software conversion uses the runtime
 preset, `ultrafast` by default. HLS is one fixed H.264/AAC rendition, not adaptive
-bitrate streaming. HDR tone mapping and bitmap subtitle burn-in are not provided.
+bitrate streaming. HDR films are tone mapped when they are converted.
+Blu-ray picture subtitles are drawn by the web player; they are not burned into converted video.
 
 ## Quick start
 
