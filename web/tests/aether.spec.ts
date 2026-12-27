@@ -2,6 +2,7 @@
 // seamless audio, night mode, styled ASS subtitles, speculative loading, layout stability.
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { choose, select } from "./select";
 
 const failures = new Map<Page, string[]>();
 test.beforeEach(async ({ page }) => {
@@ -258,7 +259,9 @@ test("audio switches without reloading the video and stays in sync through pause
     return !s.audioPaused && Math.abs(s.audioTime - s.videoTime) < 0.08;
   };
   await expect.poll(inSync, { timeout: 10_000 }).toBe(true);
-  // Pause and resume.
+  // Pause and resume. On a busy machine the controls have gone by now; a pointer brings them back.
+  await page.mouse.move(400, 300);
+  await page.mouse.move(420, 310);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect.poll(async () => (await aux(page)).audioPaused).toBe(true);
   await page.getByRole("button", { name: "Play", exact: true }).click();
@@ -365,6 +368,7 @@ test("night mode switches the sound without touching the picture and is remember
     if (request.url().includes("/audio?")) audioRequests.push(request.url());
   });
   await sheet(page);
+  await page.getByRole("menuitem", { name: /^Audio:/ }).click();
   const toggle = page.getByRole("menuitemcheckbox", { name: /^Sound:/ });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await toggle.click();
@@ -399,6 +403,7 @@ test("night mode switches the sound without touching the picture and is remember
   expect((await statuses(page)).sound).toBe("Night mode");
   // Turning it off returns to the untouched original audio.
   await sheet(page);
+  await page.getByRole("menuitem", { name: /^Audio:/ }).click();
   await page.getByRole("menuitemcheckbox", { name: /^Sound:/ }).click();
   await expect(page.getByTestId("sound-status")).toHaveText("Studio Original");
   await page.keyboard.press("Escape");
@@ -748,9 +753,8 @@ test("settings keep Autopilot in one quiet place and administrators see library 
     .click();
   const autopilot = page.getByRole("region", { name: "Autopilot" });
   await expect(autopilot).toBeVisible();
-  const behaviour = autopilot.getByLabel("Subtitle behaviour");
-  await expect(behaviour).toHaveValue("auto_smart");
-  await behaviour.selectOption("signs_only");
+  await expect(select(page, "Subtitle behaviour")).toHaveText("Automatic");
+  await choose(page, "Subtitle behaviour", "Signs only");
   await expect(autopilot.getByRole("status")).toHaveText("Saved.");
   let rules = await (
     await page.request.get(`/api/v1/profiles/${profile.id}/playback-rules`)

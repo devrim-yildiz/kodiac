@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod aether;
 pub mod curation;
 pub mod devices;
+pub mod discover;
 pub mod hierarchy;
 pub mod home;
 pub mod immersion;
@@ -35,6 +36,7 @@ pub fn router() -> Router<AppState> {
         .merge(settings::router())
         .merge(curation::router())
         .merge(devices::router())
+        .merge(discover::router())
         .merge(party::router())
         .merge(home::router())
         .merge(scenes::router())

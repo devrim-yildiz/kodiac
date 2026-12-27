@@ -1,9 +1,10 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   AudioLines,
   Captions,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   FastForward,
@@ -25,21 +26,46 @@ import type { Source, Stream, SubtitleRole, Title } from "../types";
 import { usePrefs } from "../prefs";
 import "../player-menu.css";
 
-export const language = (value?: string) =>
-  ({
-    eng: "English",
-    en: "English",
-    deu: "Deutsch",
-    ger: "Deutsch",
-    de: "Deutsch",
-    fra: "Français",
-    fre: "Français",
-    spa: "Español",
-    jpn: "日本語",
-    und: "Unknown language",
-  })[value || ""] ||
-  value ||
-  "Unknown language";
+// Files use both three-letter codes; browsers only know the second one.
+const codes: Record<string, string> = {
+  alb: "sqi",
+  arm: "hye",
+  baq: "eus",
+  chi: "zho",
+  cze: "ces",
+  dut: "nld",
+  fre: "fra",
+  geo: "kat",
+  ger: "deu",
+  gre: "ell",
+  ice: "isl",
+  mac: "mkd",
+  may: "msa",
+  per: "fas",
+  rum: "ron",
+  slo: "slk",
+  wel: "cym",
+};
+const spell = (value: string, locale?: string) => {
+  const code = codes[value] || value;
+  try {
+    const name =
+      new Intl.DisplayNames([locale || code], {
+        type: "language",
+        fallback: "none",
+      }).of(code) || value.toUpperCase();
+    return name[0].toLocaleUpperCase(locale || code) + name.slice(1);
+  } catch {
+    return value;
+  }
+};
+const spelled = new Map<string, string>();
+/** The name of a language in that language, as people look for their own. */
+export const language = (value?: string) => {
+  if (!value || value === "und") return "Unknown language";
+  if (!spelled.has(value)) spelled.set(value, spell(value));
+  return spelled.get(value)!;
+};
 export const roleLabel: Record<SubtitleRole, string> = {
   full: "Full subtitles",
   signs_songs: "Signs & Songs",
@@ -66,6 +92,21 @@ const naps: [string, string][] = [
   ["end", "When this ends"],
 ];
 const sizes = ["small", "medium", "large", "huge"] as const;
+const layouts: Record<number, string> = {
+  1: "Mono",
+  2: "Stereo",
+  6: "5.1 surround",
+  8: "7.1 surround",
+};
+const soundOf = (t: Stream) =>
+  [
+    t.Channels && (layouts[t.Channels] || `${t.Channels} channels`),
+    t.Codec?.toUpperCase().replace("EAC3", "Dolby Digital Plus"),
+    /atmos/i.test(t.Title || "") && "Atmos",
+    /comment/i.test(t.Title || "") && "Commentary",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 /** Picture height; cinemascope files are short, so their width decides too. */
 function sourceHeight(video?: Stream) {
   const width = video?.Width ?? 0;
@@ -154,16 +195,77 @@ export function PlayerMenu({
         : "Auto · Original quality";
   const subtitleRole = (index: number) =>
     autopilot?.subtitles.find((t) => t.index === index)?.role;
+  const subtitles = tracks.filter((s) => s.Type === "Subtitle");
+  // A Blu-ray can bring forty tracks: those are sorted into their languages.
+  const grouped = subtitles.length > 8;
+  const chosen = subtitles.find((t) => t.Index === subtitleIndex)?.Language;
+  const [spread, setSpread] = useState<string>();
+  const byLanguage = new Map<string, Stream[]>();
+  if (grouped)
+    for (const t of subtitles) {
+      const code = t.Language || "und";
+      byLanguage.set(code, [...(byLanguage.get(code) || []), t]);
+    }
+  const own = navigator.languages.map((l) => language(l.slice(0, 2)));
+  const rank = (code: string) => {
+    const place = own.indexOf(language(code));
+    return code === chosen ? -1 : place < 0 ? own.length : place;
+  };
+  const groups: [string, Stream[]][] = grouped
+    ? [...byLanguage].sort(
+        ([a], [b]) =>
+          rank(a) - rank(b) || language(a).localeCompare(language(b)),
+      )
+    : [["all", subtitles]];
+  /** One subtitle track; inside an opened language only what sets it apart. */
+  const track = (t: Stream, among?: Stream[], n = 0) => {
+    const role = subtitleRole(t.Index);
+    const kind =
+      role && role !== "full"
+        ? roleLabel[role]
+        : !role && t.IsForced
+          ? "Forced"
+          : "";
+    const unreadable = !t.IsTextSubtitleStream && !isPgs(t);
+    const twin =
+      among && among.some((o) => o !== t && subtitleRole(o.Index) === role);
+    return (
+      <Menu.RadioItem
+        key={t.Index}
+        className={`menu-item ${among ? "is-version" : ""}`}
+        value={String(t.Index)}
+        disabled={unreadable}
+      >
+        <span>
+          {among
+            ? [
+                kind || "Full subtitles",
+                twin && (t.Title || `Version ${n + 1}`),
+                twin && (isPgs(t) ? "Picture" : "Text"),
+              ]
+                .filter((x, i, all) => x && all.indexOf(x) === i)
+                .join(" · ")
+            : language(t.Language) + (kind && ` · ${kind}`)}
+          {unreadable && " · Native app only"}
+        </span>
+        <Menu.ItemIndicator>
+          <Check size={16} />
+        </Menu.ItemIndicator>
+      </Menu.RadioItem>
+    );
+  };
   return (
     <>
       {container && (
         <button
           className="icon-button captions-button"
           aria-label="Subtitle choices"
+          data-tip="Subtitles"
           aria-haspopup="menu"
           onClick={() => {
             onOpenChange(true);
             setMenuPane("subtitles");
+            setSpread(chosen);
           }}
         >
           <Captions size={24} />
@@ -189,7 +291,11 @@ export function PlayerMenu({
             touched.current = false;
           }}
         >
-          <button className="icon-button" aria-label="Playback settings">
+          <button
+            className="icon-button"
+            aria-label="Playback settings"
+            data-tip="Settings"
+          >
             <MoreHorizontal size={25} />
           </button>
         </Menu.Trigger>
@@ -215,6 +321,7 @@ export function PlayerMenu({
                   <span className="sheet-copy">
                     <strong>Audio</strong>
                     <small data-testid="audio-status">{audioStatus}</small>
+                    <small data-testid="sound-status">{soundStatus}</small>
                   </span>
                   <ChevronRight size={16} />
                 </Menu.Item>
@@ -224,6 +331,7 @@ export function PlayerMenu({
                   onSelect={(e) => {
                     e.preventDefault();
                     setMenuPane("subtitles");
+                    setSpread(chosen);
                   }}
                 >
                   <Captions size={20} />
@@ -250,24 +358,6 @@ export function PlayerMenu({
                   </span>
                   <ChevronRight size={16} />
                 </Menu.Item>
-                <Menu.CheckboxItem
-                  className="menu-item sheet-row"
-                  aria-label={`Sound: ${soundStatus}`}
-                  checked={night}
-                  disabled={!audioTracks.length}
-                  onCheckedChange={(checked) => onNight(checked === true)}
-                  onSelect={(e) => e.preventDefault()}
-                >
-                  <Moon size={20} />
-                  <span className="sheet-copy">
-                    <strong>Sound</strong>
-                    <small data-testid="sound-status">{soundStatus}</small>
-                  </span>
-                  <span
-                    className={`sheet-switch ${night ? "is-on" : ""}`}
-                    aria-hidden="true"
-                  />
-                </Menu.CheckboxItem>
                 <Menu.Item
                   className="menu-item sheet-row"
                   aria-label={`Speed: ${rate}×`}
@@ -343,27 +433,100 @@ export function PlayerMenu({
                 {menuPane === "audio" ? (
                   <>
                     <Menu.Label className="menu-label">Audio</Menu.Label>
-                    <Menu.RadioGroup
-                      value={String(currentAudio)}
-                      onValueChange={onAudio}
+                    <div className="menu-scroll">
+                      <Menu.RadioGroup
+                        value={String(currentAudio)}
+                        onValueChange={onAudio}
+                      >
+                        {audioTracks.map((t, index) => (
+                          <Menu.RadioItem
+                            key={t.Index}
+                            value={String(index)}
+                            className="menu-item"
+                          >
+                            <span className="sheet-copy">
+                              <strong>{language(t.Language)}</strong>
+                              <small>{soundOf(t)}</small>
+                            </span>
+                            <Menu.ItemIndicator>
+                              <Check size={16} />
+                            </Menu.ItemIndicator>
+                          </Menu.RadioItem>
+                        ))}
+                      </Menu.RadioGroup>
+                    </div>
+                    <Menu.Separator className="menu-separator" />
+                    <Menu.CheckboxItem
+                      className="menu-item sheet-row"
+                      aria-label={`Sound: ${soundStatus}`}
+                      checked={night}
+                      disabled={!audioTracks.length}
+                      onCheckedChange={(checked) => onNight(checked === true)}
+                      onSelect={(e) => e.preventDefault()}
                     >
-                      {audioTracks.map((t, index) => (
-                        <Menu.RadioItem
-                          key={t.Index}
-                          value={String(index)}
-                          className="menu-item"
-                        >
-                          {language(t.Language)}
-                          {t.Channels ? ` · ${t.Channels} ch` : ""}
+                      <Moon size={20} />
+                      <span className="sheet-copy">
+                        <strong>Sound</strong>
+                        <small data-testid="sound-status">{soundStatus}</small>
+                      </span>
+                      <span
+                        className={`sheet-switch ${night ? "is-on" : ""}`}
+                        aria-hidden="true"
+                      />
+                    </Menu.CheckboxItem>
+                  </>
+                ) : menuPane === "subtitles" ? (
+                  <>
+                    <Menu.Label className="menu-label">Subtitles</Menu.Label>
+                    <div className="menu-scroll">
+                      <Menu.RadioGroup
+                        value={String(subtitleIndex ?? -1)}
+                        onValueChange={onSubtitle}
+                      >
+                        <Menu.RadioItem className="menu-item" value="-1">
+                          Off
                           <Menu.ItemIndicator>
                             <Check size={16} />
                           </Menu.ItemIndicator>
                         </Menu.RadioItem>
-                      ))}
-                    </Menu.RadioGroup>
-                  </>
-                ) : menuPane === "subtitles" ? (
-                  <>
+                        {ownSubtitles && (
+                          <Menu.RadioItem
+                            className="menu-item"
+                            value={String(OWN_SUBTITLES)}
+                          >
+                            <span className="menu-file">
+                              {ownSubtitles.name}
+                            </span>
+                            <Menu.ItemIndicator>
+                              <Check size={16} />
+                            </Menu.ItemIndicator>
+                          </Menu.RadioItem>
+                        )}
+                        {groups.map(([code, list]) =>
+                          grouped && list.length > 1 ? (
+                            <Fragment key={code}>
+                              <Menu.Item
+                                className="menu-item menu-language"
+                                aria-expanded={spread === code}
+                                onSelect={(e) => {
+                                  e.preventDefault();
+                                  setSpread(spread === code ? "" : code);
+                                }}
+                              >
+                                <span>{language(code)}</span>
+                                <small>{list.length} versions</small>
+                                <ChevronDown size={16} />
+                              </Menu.Item>
+                              {spread === code &&
+                                list.map((t, n) => track(t, list, n))}
+                            </Fragment>
+                          ) : (
+                            list.map((t) => track(t))
+                          ),
+                        )}
+                      </Menu.RadioGroup>
+                    </div>
+                    <Menu.Separator className="menu-separator" />
                     <Menu.Item
                       className="menu-item"
                       onSelect={(e) => {
@@ -423,55 +586,6 @@ export function PlayerMenu({
                         </Menu.Item>
                       </div>
                     )}
-                    <Menu.Label className="menu-label">Subtitles</Menu.Label>
-                    <Menu.RadioGroup
-                      value={String(subtitleIndex ?? -1)}
-                      onValueChange={onSubtitle}
-                    >
-                      <Menu.RadioItem className="menu-item" value="-1">
-                        Off
-                        <Menu.ItemIndicator>
-                          <Check size={16} />
-                        </Menu.ItemIndicator>
-                      </Menu.RadioItem>
-                      {tracks
-                        .filter((s) => s.Type === "Subtitle")
-                        .map((t) => {
-                          const role = subtitleRole(t.Index);
-                          return (
-                            <Menu.RadioItem
-                              key={t.Index}
-                              className="menu-item"
-                              value={String(t.Index)}
-                              disabled={!t.IsTextSubtitleStream && !isPgs(t)}
-                            >
-                              {language(t.Language)}
-                              {role && role !== "full"
-                                ? ` · ${roleLabel[role]}`
-                                : !role && t.IsForced
-                                  ? " · Forced"
-                                  : ""}
-                              {!t.IsTextSubtitleStream && !isPgs(t)
-                                ? " · Native app only"
-                                : ""}
-                              <Menu.ItemIndicator>
-                                <Check size={16} />
-                              </Menu.ItemIndicator>
-                            </Menu.RadioItem>
-                          );
-                        })}
-                      {ownSubtitles && (
-                        <Menu.RadioItem
-                          className="menu-item"
-                          value={String(OWN_SUBTITLES)}
-                        >
-                          <span className="menu-file">{ownSubtitles.name}</span>
-                          <Menu.ItemIndicator>
-                            <Check size={16} />
-                          </Menu.ItemIndicator>
-                        </Menu.RadioItem>
-                      )}
-                    </Menu.RadioGroup>
                     <Menu.Item className="menu-item" onSelect={onSubtitleFile}>
                       <FileUp size={18} /> Open a subtitle file
                     </Menu.Item>

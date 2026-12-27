@@ -22,6 +22,7 @@ import {
   Check,
   ChevronDown,
   Clapperboard,
+  Compass,
   Dices,
   House,
   ListVideo,
@@ -45,6 +46,7 @@ import { ContinueWatching } from "./components/Library";
 import { LibraryPage } from "./components/LibraryPage";
 import { Empty, Loading } from "./components/shared";
 
+import type { Turn } from "./components/Roulette";
 import { captureOrigin } from "./components/useSpatialPresence";
 import {
   Billboard,
@@ -76,6 +78,7 @@ import { Devices, DevicesButton } from "./components/Devices";
 
 const ShowPage = lazy(() => import("./components/ShowPage"));
 const MovieSheet = lazy(() => import("./components/MovieSheet"));
+const Discover = lazy(() => import("./components/Discover"));
 const Settings = lazy(() =>
   import("./components/Settings").then((m) => ({ default: m.Settings })),
 );
@@ -333,7 +336,9 @@ function Cinema() {
     window.addEventListener("scroll", scroll, { passive: true });
     return () => window.removeEventListener("scroll", scroll);
   }, []);
-  const [wheel, setWheel] = useState<string | null>(null);
+  const [wheel, setWheel] = useState<Turn | null>(null);
+  /** The turn a title was opened from; closing that title returns to it. */
+  const fromWheel = useRef<Turn | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
   const [mood, setMood] = useState<Title | null>(null);
   const ambient = usePrefs((s) => s.ambient);
@@ -391,6 +396,7 @@ function Cinema() {
     useSession
       .getState()
       .set({ user: null, profiles: [], profileId: "", ready: true });
+    useTitles.getState().forget();
     setMovies([]);
     setShows([]);
     setMovie(null);
@@ -680,8 +686,23 @@ function Cinema() {
   }, [pageKey]);
   const watching = expanded && active;
   useHistory(
-    watching ? "watch" : movie ? `movie/${movie.id}` : pageKey,
-    { kind, show, movie, settingsOpen, statsOpen, collectionView, watching },
+    watching
+      ? "watch"
+      : wheel
+        ? "surprise"
+        : movie
+          ? `movie/${movie.id}`
+          : pageKey,
+    {
+      kind,
+      show,
+      movie,
+      wheel,
+      settingsOpen,
+      statsOpen,
+      collectionView,
+      watching,
+    },
     (view, own) => {
       if (
         settingsOpen &&
@@ -694,6 +715,8 @@ function Cinema() {
       setKind(view.kind);
       setShow(view.show);
       setMovie(view.movie);
+      setWheel(view.wheel);
+      fromWheel.current = null;
       setSettingsOpen(view.settingsOpen);
       setStatsOpen(view.statsOpen);
       setCollectionView(view.collectionView);
@@ -720,7 +743,7 @@ function Cinema() {
       if (item) onOpen(item);
       else if (place === "movie") setKind("movie");
       else setKind("show");
-    } else if (["movie", "show", "anime", "list"].includes(place))
+    } else if (["movie", "show", "anime", "list", "discover"].includes(place))
       setKind(place);
     else if (place === "party" && id) joinParty(id);
     else if (place === "statistics") setStatsOpen(true);
@@ -735,7 +758,11 @@ function Cinema() {
     if (name === "list") setKind("list");
     else setStatsOpen(true);
   };
-  const surprise = (kind: string) => setWheel(kind);
+  const surprise = (kind: string) => setWheel({ kind });
+  const backToWheel = () => {
+    if (fromWheel.current) setWheel(fromWheel.current);
+    fromWheel.current = null;
+  };
   const browse = () => {
     if (
       settingsOpen &&
@@ -744,6 +771,7 @@ function Cinema() {
     )
       return false;
     usePlayer.getState().patch({ expanded: false });
+    fromWheel.current = null;
     setShow(null);
     setMovie(null);
     setStatsOpen(false);
@@ -782,6 +810,7 @@ function Cinema() {
     }
   };
   const onPlay = async (item: Title) => {
+    fromWheel.current = null;
     setStarting(item);
     try {
       if (item.kind === "show") {
@@ -820,6 +849,7 @@ function Cinema() {
       /* private browsing */
     }
     useSession.getState().set({ profileId: id });
+    useTitles.getState().forget();
     setMovie(null);
     setShow(null);
     setNotice("");
@@ -886,6 +916,9 @@ function Cinema() {
                   </Tabs.Trigger>
                   <Tabs.Trigger value="list">
                     <ListVideo size={20} aria-hidden="true" /> My List
+                  </Tabs.Trigger>
+                  <Tabs.Trigger value="discover">
+                    <Compass size={20} aria-hidden="true" /> Discover
                   </Tabs.Trigger>
                 </Tabs.List>
               </Tabs.Root>
@@ -1009,6 +1042,7 @@ function Cinema() {
                   onClose={() => setSettingsOpen(false)}
                   onPreferences={setPreferences}
                   onDirtyChange={setSettingsDirty}
+                  titles={allTitles}
                 />
               ) : statsOpen ? (
                 <Statistics
@@ -1019,7 +1053,10 @@ function Cinema() {
                 <ShowPage
                   key={show.id}
                   show={show}
-                  onBack={() => setShow(null)}
+                  onBack={() => {
+                    setShow(null);
+                    backToWheel();
+                  }}
                   onPlay={(item) => void onPlay(item)}
                   similar={similarShow}
                   onOpen={onOpen}
@@ -1120,6 +1157,8 @@ function Cinema() {
                       onOpen={onOpen}
                       onPlay={(item) => void onPlay(item)}
                     />
+                  ) : kind === "discover" ? (
+                    <Discover titles={allTitles} onOpen={onOpen} />
                   ) : (
                     <LibraryPage
                       heading={
@@ -1164,7 +1203,10 @@ function Cinema() {
                 <MovieSheet
                   open={Boolean(movie)}
                   movie={lastMovie.current}
-                  onClose={() => setMovie(null)}
+                  onClose={() => {
+                    setMovie(null);
+                    if (!show) backToWheel();
+                  }}
                   onPlay={(item) => void onPlay(item)}
                   onOpen={onOpen}
                   onPerson={(name) => {
@@ -1203,11 +1245,13 @@ function Cinema() {
       {wheel !== null && (
         <Suspense fallback={null}>
           <Roulette
-            kind={wheel}
+            turn={wheel}
+            onLanded={setWheel}
             titles={allTitles}
             onOpen={(item) => {
               setWheel(null);
               onOpen(item);
+              fromWheel.current = wheel;
             }}
             onPlay={(item) => {
               setWheel(null);

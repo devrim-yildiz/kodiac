@@ -112,7 +112,7 @@ The frontmatter records the reused CSS custom properties from `web/src/style.css
 The system sans stack in the frontmatter serves every role, including titles. The headline and title roles distinguish hierarchy through size, weight and tight tracking; labels stay compact and readable.
 
 - Page headings use the headline role; at mobile width they settle at (30px).
-- Section headings use the title role, reduced to (19px) on mobile. Settings detail headings use (32px), (30px) on mobile; its page title uses `clamp(40px, 5.2vw, 72px)`.
+- Section headings use the title role, reduced to (19px) on mobile. Settings detail headings use (28px) beside their section icon, (30px) on mobile; its page title uses `clamp(32px, 3.4vw, 46px)`.
 - Body copy uses the body role; the root size becomes (14px) on mobile. Descriptive text is usually muted; synopsis copy extends to (70ch), settings introductions to (65ch).
 - Poster titles use (14px), weight (550), line-height (1.4), and a two-line clamp; mobile titles use (13px). Supporting metadata uses (12px).
 - The Home billboard title uses `clamp(40px, 5.2vw, 84px)`, on mobile `clamp(34px, 10.5vw, 46px)`. Series detail titles use `clamp(36px, 5vw, 76px)`, becoming (36px) on mobile. Movie dialog titles use `clamp(34px, 4vw, 52px)`, becoming (30px).
@@ -134,7 +134,7 @@ Movie details center in a (960px) maximum-width dialog on desktop; mobile uses a
 
 Tonal surfaces lead; shadows establish temporary elevation. Menus use `0 12px 40px #0007`, dialogs `0 24px 80px #0008`, toast feedback `0 8px 28px #0006`, and the docked player `0 10px 32px #0006`. Poster hover adds `0 14px 30px #000a` with a small lift; mobile removes that lift and shadow.
 
-The shared glass surface and the mobile destination bar use backdrop blur (24px). Navigation is transparent over artwork and turns solid once the page scrolls. Video chrome uses black-to-transparent gradients to protect media legibility. Reduced-transparency preferences remove destination-bar and shared glass blur in favor of an opaque surface; increased-contrast preferences strengthen muted text and separators.
+The shared glass surface and the mobile destination bar use backdrop blur (24px). Navigation is transparent over artwork; once the page scrolls a blurred haze that fades out downwards comes in over (600ms), never a hard black bar. Video chrome uses black-to-transparent gradients to protect media legibility. Reduced-transparency preferences remove destination-bar and shared glass blur in favor of an opaque surface; increased-contrast preferences strengthen muted text and separators.
 
 ## Shapes
 
@@ -166,7 +166,7 @@ The series page and the movie dialog mix the artwork's ambient background into t
 
 ### Home billboard and shelves
 
-The billboard moves through a handful of daily suggestions, one every (9s), chosen from titles that are not in progress, with Play, More info and My List. It stops while someone pauses it, points at it, focuses it or asks for reduced motion, and it never repeats Continue Watching. After (3.2s) it may play a short muted scene; the Moving previews setting turns that off. The rows chosen in settings follow, then shelves derived from the catalog: series, anime, genres (German and English names merged), films under 100 minutes and decades. At most four derived shelves are shown: Series and Anime (from four titles), then one length or decade shelf and genres (from six titles). A title sits on at most two of them, and a shelf sharing more than half its titles with another is skipped. Shelves show up to 24 titles; their order changes daily and stays fixed within the day. Arrow buttons at the screen edges appear for mouse and keyboard only where there is more to see.
+The billboard moves through a handful of daily suggestions, one every (9s), chosen from titles that are not in progress, with Play, More info and My List. It stops while someone pauses it, points at it, focuses it or asks for reduced motion, and it never repeats Continue Watching. After (3.2s) it may play a short muted scene; the Moving previews setting turns that off. The rows chosen in settings follow, then shelves derived from the catalog: series, anime, genres (German and English names merged), films under 100 minutes and decades. At most four derived shelves are shown: Series and Anime (from four titles), then one length or decade shelf and genres (from six titles). A title sits on at most two of them, and a shelf sharing more than half its titles with another is skipped. Shelves show up to 24 titles; their order changes daily and stays fixed within the day. Round arrow buttons at the screen edges appear for mouse and keyboard only where there is more to see. The billboard is a row of slides: it follows the finger or the dragged mouse and glides on from there; previous and next sit beside its dots.
 
 ### Title lettering
 
@@ -208,21 +208,21 @@ A full-page reel of posters slows down on one title. Play, More info and Spin ag
 
 ### Inputs / Fields
 
-Fields use dark inset backgrounds, a translucent white border and minimum height (44px). Search wraps its icon and field within one outlined group; focus-within uses a blue outline (2px) at offset (2px). Explicit labels remain visible. Error text uses a warm pale red, and disabled controls retain the global disabled treatment.
+Fields use dark inset backgrounds, a translucent white border and minimum height (44px). Search wraps its icon and field within one outlined group; focus-within uses a blue outline (2px) at offset (2px). A choice from a list uses `Select`, a button with a menu in our own style; two to four options sit side by side in a `.choice` group instead. Native selects are not used. Passwords use `PasswordInput`, which can show what was typed, and `PasswordRules`, which ticks off what is met while typing. Explicit labels remain visible. Error text uses a warm pale red, and disabled controls retain the global disabled treatment.
 
 ### Navigation
 
-Desktop destinations sit beside the logo as plain text; the active one is brighter and heavier. Mobile moves the same destinations, with icons, to the safe-area-aware bottom bar. Profile and search remain in the top bar. Settings navigation pairs the desktop sidebar with an overview of account identity and grouped destinations, each with a short summary and chevron. Mobile uses that overview for category drill-down and explicit back navigation. Personal and Server administration remain separate; only administrators receive Server destinations.
+Destinations are Home, Movies, Series, Anime, My List and Discover. Desktop destinations sit beside the logo as plain text; the active one is brighter and heavier. Mobile moves the same destinations, with icons, to the safe-area-aware bottom bar. Profile and search remain in the top bar. Settings navigation pairs the desktop sidebar with an overview of account identity and grouped destinations, each with a short summary and chevron. Mobile uses that overview for category drill-down and explicit back navigation. Personal and Server administration remain separate; only administrators receive Server destinations.
 
 ### Settings groups
 
-Grouped destination rows use the surface neutral, thin separators, minimum height (62px) and padding (18px 20px), reduced to (17px 16px) on mobile. Hover adds a quiet translucent fill; the focus outline sits inside clipped groups. Account identity remains compact above the groups.
+The overview shows destinations as tiles, two or three beside each other, below the profile with its picture. Every section has one icon colour, repeated in the sidebar, the tile and the page heading; colour appears nowhere else in Settings. Groups have a radius of (16px) and a hairline edge. Hover adds a quiet translucent fill; the focus outline sits inside clipped groups. The subtitle look is judged on a real scene from the library, with size and background as side-by-side choices below it.
 
 Playback settings hold the preferred language and an Autopilot group for the active profile: subtitle behaviour (Automatic, Always on, Signs only, Off) with a one-line explanation of the selected value, night mode by default, and the list of remembered series, each with a Forget action. Autopilot changes save immediately and confirm with a status line; they do not use the save footer. The Libraries page adds read-only library hints: a one-line verdict, counts, and a disclosure listing affected titles.
 
 Transcoding has its own page: three presets (Save data, Balanced, Best quality), then encoder, maximum resolution, video and audio bitrate and software speed, closed by one sentence that states the resulting quality and data use per hour. On/off settings use a switch with a (44px) target.
 
-Form groups place labels beside native controls in rows with minimum height (76px); mobile stacks labels and controls. Supporting hints span the row. Unsaved changes reveal a sticky save action and status; an untouched form has no save footer. Account creation expands inline through a disclosure.
+Form groups place labels beside controls in rows with minimum height (76px); mobile stacks labels and controls. Supporting hints span the row. Unsaved changes reveal a sticky save action and status; an untouched form has no save footer. Account creation expands inline through a disclosure.
 
 Server overview uses quiet label/value rows with tabular values for uptime, media files, streams, metadata queue, database and artwork cache, followed by worker states and current streams. Missing measurements remain explicit. Diagnostics and server events have their own destination.
 
@@ -238,11 +238,23 @@ Expanded playback chrome hides after (2800ms) of uninterrupted viewing and fades
 
 ### Player sheet
 
-Audio, subtitles, quality and sound live in one floating sheet (width up to (360px), radius (14px), padding (8px), opaque) opened from the playback settings button. It opens on release for touch, because it can cover its own button. Its first view has four rows of minimum height (56px), each with an icon, a label and a status line in muted (13px) text that says what is active and why: for example `German`, `Original audio · Japanese · Remembered for this series`, `Auto · Signs & Songs`, `Auto · None needed`, `Off · Manual`. Audio and Subtitles open a list of tracks; subtitle tracks carry their role (`Deutsch · Signs & Songs`, `Deutsch · SDH`) Blu-ray picture subtitles are drawn at their place on the disc, and the remaining bitmap formats stay listed but disabled. Quality offers Auto (original quality) and the heights up to the source's own, each with an approximate data use per hour; choosing one converts the video from the current position. Sound is a switch between `Studio Original` and `Night mode`; the switch thumb uses the focus blue when on. Delivery mode (Direct play, Remux, Transcode) sits under a quieter Advanced row, because it is normally decided automatically. If seamless audio was unavailable, Advanced says that the video was reloaded at the same position.
+Audio, subtitles, quality and sound live in one floating sheet (width up to (360px), radius (14px), padding (8px), opaque) opened from the playback settings button. It opens on release for touch, because it can cover its own button. Its first view has rows of minimum height (54px), each with an icon, a label and a status line in muted (13px) text that says what is active and why: for example `German`, `Original audio · Japanese · Remembered for this series`, `Auto · Signs & Songs`, `Auto · None needed`, `Off · Manual`. Audio and Subtitles open a list of tracks; subtitle tracks carry their role (`Deutsch · Signs & Songs`, `Deutsch · SDH`) Blu-ray picture subtitles are drawn at their place on the disc, and the remaining bitmap formats stay listed but disabled. Quality offers Auto (original quality) and the heights up to the source's own, each with an approximate data use per hour; choosing one converts the video from the current position. Long track lists scroll by themselves while Back, text size and timing stay put. More than eight subtitle tracks are sorted into languages, named in their own language, the chosen and the browser's languages first; a language with several versions opens in place. Sound sits below the audio tracks and is a switch between `Studio Original` and `Night mode`; the switch thumb uses the focus blue when on. Delivery mode (Direct play, Remux, Transcode) sits under a quieter Advanced row, because it is normally decided automatically. If seamless audio was unavailable, Advanced says that the video was reloaded at the same position.
 
 Changing audio or sound crossfades over (240ms) and does not interrupt the picture. The docked player sits above mobile destinations and preserves the media title and essential playback actions. CSS transitions and animations are shortened under reduced-motion preferences.
 
 **The Viewing Rule.** Controls recede only while uninterrupted playback can continue; interaction and recovery states remain legible.
+
+### Mini player, names and segments
+
+The docked player is a card (348px) wide: the picture, a thin progress line, then title, episode and minutes left. Its buttons lie on the picture and come with the pointer or the focus; touch screens always show them. On phones it is one bar (68px) above the destinations. Buttons that show only a symbol carry `data-tip`, a small white name on hover and keyboard focus. Intro, recap and credits are tinted on the seek bar and named above it; the bubble names the segment or chapter under the pointer. The episode list scrolls to the running episode once when it opens and never again by itself.
+
+### Discover and the wish list
+
+Discover shows titles from TMDB as a poster grid that loads on while scrolling, with kind, order, genre and search in one sticky row. A label on the poster says "In your library" or "On the wish list". Details open as a dialog with one main action: watch it here, or add it to the wish list. The wish list is shared by the server's accounts and names who asked. The page says plainly that Kodiac does not download anything.
+
+### Profile pictures
+
+Twenty-two characters drawn for Kodiac (`web/public/avatars`, one flat style on a two-colour gradient) come first, posters from the library second. No characters from films or other services.
 
 ## Do's and Don'ts
 

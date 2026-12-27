@@ -77,10 +77,10 @@ const KEYS: &str = "SELECT i.id,i.kind,i.title,i.year,i.rating,i.runtime_seconds
 const MEDIA: &str = "SELECT i.id,i.streams_json,json_object('is_anime',json(CASE WHEN i.is_anime=1 THEN 'true' ELSE 'false' END),'episode_end',i.episode_end,'episode_label',i.episode_label,'id',i.id,'kind',i.kind,'title',i.title,'overview',i.plot,'year',i.year,'rating',i.rating,'runtime_seconds',i.runtime_seconds,'trailer_key',i.trailer_key,'poster_url','/api/v1/items/'||i.id||'/poster','backdrop_url','/api/v1/items/'||i.id||'/backdrop','genres',json(COALESCE(m.genres_json,s.genres_json,'[]')),'show_id',s.id,'show_title',s.title,'season_id',se.id,'season_number',i.season,'episode_number',i.episode,'season_count',0,'episode_count',0) FROM json_each(?) j JOIN media_items i ON i.id=j.value AND i.available=1 LEFT JOIN movies m ON m.id=i.id LEFT JOIN episodes e ON e.id=i.id LEFT JOIN seasons se ON se.id=e.season_id LEFT JOIN shows s ON s.id=se.show_id";
 const SHOWS: &str = "SELECT s.id,min(i.streams_json),json_object('is_anime',json(CASE WHEN max(i.is_anime)=1 THEN 'true' ELSE 'false' END),'episode_end',NULL,'episode_label',NULL,'id',s.id,'kind','show','title',s.title,'overview',s.overview,'year',s.year,'rating',round(avg(i.rating),1),'runtime_seconds',NULL,'trailer_key',max(i.trailer_key),'poster_url','/api/v1/shows/'||s.id||'/images/poster','backdrop_url','/api/v1/shows/'||s.id||'/images/backdrop','genres',json(s.genres_json),'show_id',s.id,'show_title',s.title,'season_id',NULL,'season_number',NULL,'episode_number',NULL,'season_count',count(DISTINCT se.id),'episode_count',count(e.id)) FROM json_each(?) j JOIN shows s ON s.id=j.value JOIN seasons se ON se.show_id=s.id JOIN episodes e ON e.season_id=se.id JOIN media_items i ON i.id=e.id AND i.available=1 GROUP BY s.id";
 
-fn quality(streams: &str) -> Vec<&'static str> {
-    let streams: Vec<Value> = serde_json::from_str(streams).unwrap_or_default();
+/// What is special about the picture and sound, from the stored stream details.
+pub fn quality(streams: &Value) -> Vec<&'static str> {
     let mut quality = Vec::new();
-    for stream in &streams {
+    for stream in streams.as_array().into_iter().flatten() {
         if stream["codec_type"] == "video" {
             if stream["width"].as_i64().unwrap_or(0) >= 3840 {
                 quality.push("4K UHD");
@@ -139,7 +139,7 @@ pub async fn titles_in_order(s: &AppState, ids: &[String]) -> Result<Vec<Value>>
         for (id, streams, title) in rows {
             let mut title: Value =
                 serde_json::from_str(&title).map_err(|e| AppError::Internal(e.into()))?;
-            title["quality"] = json!(quality(&streams));
+            title["quality"] = json!(quality(&serde_json::from_str(&streams).unwrap_or_default()));
             found.insert(id, title);
         }
     }

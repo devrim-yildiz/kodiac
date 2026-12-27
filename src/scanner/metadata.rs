@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 #[error("TMDB resource not found")]
 struct NotFound;
 
-pub(super) async fn bounded(
+pub(crate) async fn bounded(
     response: reqwest::Response,
     maximum: usize,
 ) -> anyhow::Result<Vec<u8>> {

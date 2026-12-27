@@ -41,7 +41,7 @@ struct Lookup {
     /// `show`, otherwise movies.
     kind: String,
 }
-async fn configured(state: &AppState) -> Result<AppState> {
+pub(super) async fn configured(state: &AppState) -> Result<AppState> {
     let state = super::settings::effective(state).await?;
     if state.config.tmdb_token.as_deref().is_none_or(str::is_empty) {
         return Err(AppError::BadRequest(
@@ -50,7 +50,7 @@ async fn configured(state: &AppState) -> Result<AppState> {
     }
     Ok(state)
 }
-fn unreachable(_: anyhow::Error) -> AppError {
+pub(super) fn unreachable(_: anyhow::Error) -> AppError {
     // The original error can hold the request address with the key in it.
     AppError::BadRequest("TMDB did not answer. Try again in a moment.".into())
 }

@@ -2,11 +2,13 @@ import { nearest } from "../spatial";
 import { seriesName } from "../types";
 import { Lettering } from "./Lettering";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowUpRight,
   ChartColumn,
+  ChevronLeft,
+  ChevronRight,
   Dices,
   History,
   Info,
@@ -83,9 +85,15 @@ export function Shelf({
   );
 }
 const SLIDE_MS = 9000;
+/** How far a slide is from the one in the middle, the short way around. */
+const offsetOf = (n: number, index: number, length: number) => {
+  const half = Math.floor(length / 2);
+  return ((n - index + length + half) % length) - half;
+};
 /**
  * The wide opening picture on Home: a handful of suggestions per day, never what is already
- * in progress. It moves on by itself unless someone reads, points, focuses or asked for calm.
+ * in progress. The slides lie side by side and follow the finger or the mouse. It moves on by
+ * itself unless someone reads, points, focuses or asked for calm.
  */
 export function Billboard({
   items,
@@ -105,13 +113,24 @@ export function Billboard({
   const [clip, setClip] = useState(false);
   const [moving, setMoving] = useState(false);
   const [muted, setMuted] = useState(true);
+  // The neighbours' pictures wait until the first one had the line for itself.
+  const [neighbours, setNeighbours] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const swipe = useRef<number | null>(null);
+  const drag = useRef<{ x: number; at: number; moved: boolean } | null>(null);
   const playing = usePlayer((s) => s.expanded);
   const dialog = usePreview((s) => Boolean(s.item));
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const item = items[index % items.length];
+  const at = index % items.length;
+  const item = items[at];
+  const before = useRef(at);
   const go = (n: number) => setIndex((n + items.length) % items.length);
+  useEffect(() => {
+    before.current = at;
+  }, [at]);
+  useEffect(() => {
+    const timer = setTimeout(() => setNeighbours(true), 1500);
+    return () => clearTimeout(timer);
+  }, []);
   useEffect(() => onMood(item), [item.id]);
   const stopped =
     paused || held || moving || playing || dialog || calm || items.length < 2;
@@ -146,10 +165,23 @@ export function Billboard({
   useEffect(() => {
     if (!clip) setMoving(false);
   }, [clip]);
+  const release = (x: number | null) => {
+    const start = drag.current;
+    const node = root.current;
+    drag.current = null;
+    if (!start?.moved || !node) return;
+    node.classList.remove("is-dragging");
+    node.style.removeProperty("--drag");
+    if (x === null) return;
+    const distance = x - start.x;
+    const flick = Math.abs(distance) > 30 && performance.now() - start.at < 260;
+    if (flick || Math.abs(distance) > node.clientWidth * 0.18)
+      go(at + (distance < 0 ? 1 : -1));
+  };
   return (
     <div
       ref={root}
-      className={`billboard ${item.title.length > 20 ? "is-long" : ""} ${moving ? "is-moving" : ""}`}
+      className={`billboard ${moving ? "is-moving" : ""}`}
       role="region"
       aria-roledescription="carousel"
       aria-label="Today’s picks"
@@ -157,63 +189,94 @@ export function Billboard({
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setHeld(false);
       }}
-      onTouchStart={(e) => {
-        swipe.current = e.touches[0].clientX;
+      onPointerDown={(e) => {
+        if (
+          items.length < 2 ||
+          e.button !== 0 ||
+          (e.target as Element).closest("button")
+        )
+          return;
+        drag.current = { x: e.clientX, at: performance.now(), moved: false };
       }}
-      onTouchEnd={(e) => {
-        const distance =
-          e.changedTouches[0].clientX -
-          (swipe.current ?? e.changedTouches[0].clientX);
-        swipe.current = null;
-        if (Math.abs(distance) > 60) go(index + (distance < 0 ? 1 : -1));
+      onPointerMove={(e) => {
+        const start = drag.current;
+        if (!start) return;
+        const distance = e.clientX - start.x;
+        if (!start.moved) {
+          if (Math.abs(distance) < 8) return;
+          start.moved = true;
+          setNeighbours(true);
+          e.currentTarget.setPointerCapture(e.pointerId);
+          e.currentTarget.classList.add("is-dragging");
+        }
+        e.currentTarget.style.setProperty("--drag", `${distance}px`);
       }}
+      onPointerUp={(e) => release(e.clientX)}
+      onPointerCancel={() => release(null)}
     >
-      <div className="billboard-slide" key={item.id}>
-        <OpticalArtwork
-          className="billboard-art"
-          src={hiRes(item.backdrop_url)}
-          info={item.artwork?.backdrop}
-          eager
-        />
-        {clip && (
-          <Clip
-            id={item.id}
-            muted={muted}
-            onPlaying={() => setMoving(true)}
-            onEnded={() => {
-              setClip(false);
-              if (items.length > 1 && !paused) go(index + 1);
-            }}
-          />
-        )}
-      </div>
-      <div className="billboard-shade" />
-      <div className="billboard-copy" key={`copy-${item.id}`}>
-        <p className="eyebrow">Today’s pick for you</p>
-        <h2>
-          <Lettering item={item} />
-        </h2>
-        <Meta item={item} />
-        <p className="billboard-overview">{item.overview}</p>
-        <div className="billboard-actions">
-          <PlayIntentButton
-            item={item}
-            className="primary-button"
-            aria-label={`Play ${item.title}`}
-            onClick={() => onPlay(item)}
+      {items.map((t, n) => {
+        const offset = offsetOf(n, at, items.length);
+        const jumps =
+          Math.abs(offset - offsetOf(n, before.current, items.length)) > 1;
+        const current = offset === 0;
+        return (
+          <div
+            key={t.id}
+            className={`billboard-slide ${t.title.length > 20 ? "is-long" : ""} ${jumps ? "is-jumping" : ""}`}
+            style={{ "--offset": offset } as CSSProperties}
+            data-current={current || undefined}
+            aria-hidden={!current}
+            inert={!current}
           >
-            <Play size={18} fill="currentColor" /> Play
-          </PlayIntentButton>
-          <button
-            className="glass-button"
-            aria-label={`More info: ${item.title}`}
-            onClick={() => onOpen(item)}
-          >
-            <Info size={18} /> More info
-          </button>
-          <ListButton item={item} />
-        </div>
-      </div>
+            {(current || (neighbours && Math.abs(offset) < 2)) && (
+              <OpticalArtwork
+                className="billboard-art"
+                src={hiRes(t.backdrop_url)}
+                info={t.artwork?.backdrop}
+                eager
+              />
+            )}
+            {current && clip && (
+              <Clip
+                id={t.id}
+                muted={muted}
+                onPlaying={() => setMoving(true)}
+                onEnded={() => {
+                  setClip(false);
+                  if (items.length > 1 && !paused) go(at + 1);
+                }}
+              />
+            )}
+            <div className="billboard-shade" />
+            <div className="billboard-copy">
+              <p className="eyebrow">Today’s pick for you</p>
+              <h2>
+                <Lettering item={t} />
+              </h2>
+              <Meta item={t} />
+              <p className="billboard-overview">{t.overview}</p>
+              <div className="billboard-actions">
+                <PlayIntentButton
+                  item={t}
+                  className="primary-button"
+                  aria-label={`Play ${t.title}`}
+                  onClick={() => onPlay(t)}
+                >
+                  <Play size={18} fill="currentColor" /> Play
+                </PlayIntentButton>
+                <button
+                  className="glass-button"
+                  aria-label={`More info: ${t.title}`}
+                  onClick={() => onOpen(t)}
+                >
+                  <Info size={18} /> More info
+                </button>
+                <ListButton item={t} />
+              </div>
+            </div>
+          </div>
+        );
+      })}
       <div className="billboard-controls">
         {moving && (
           <button
@@ -233,12 +296,19 @@ export function Billboard({
             >
               {paused ? <Play size={16} /> : <Pause size={16} />}
             </button>
+            <button
+              className="round-button billboard-step"
+              aria-label="Previous pick"
+              onClick={() => go(at - 1)}
+            >
+              <ChevronLeft size={21} />
+            </button>
             <div className="billboard-dots">
               {items.map((t, n) => (
                 <button
                   key={t.id}
                   aria-label={`Show ${t.title}`}
-                  aria-current={t.id === item.id || undefined}
+                  aria-current={n === at || undefined}
                   onClick={() => go(n)}
                 >
                   <span
@@ -248,6 +318,13 @@ export function Billboard({
                 </button>
               ))}
             </div>
+            <button
+              className="round-button billboard-step"
+              aria-label="Next pick"
+              onClick={() => go(at + 1)}
+            >
+              <ChevronRight size={21} />
+            </button>
           </>
         )}
       </div>
@@ -349,6 +426,7 @@ interface Results {
 const TILES = new Set(["Your wish", "Titles", "Popular at home"]);
 const WISHES = [
   "Funny and short",
+  "Fun for the family",
   "Horror from the 80s",
   "Best animation",
   "Unwatched action",
@@ -625,7 +703,7 @@ export function CommandPalette({
             <Search size={22} />
             <input
               aria-label="Search titles, people and collections"
-              placeholder="A title, a person, or a wish: funny 90s"
+              placeholder="A title, a person, or a wish: funny 90s, Spaß für die Familie"
               value={q}
               onChange={(e) => {
                 setQ(e.target.value);

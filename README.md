@@ -37,6 +37,8 @@ build the frontend or run its development server.
 - **Made for the living room.** Title lettering, cast portraits, film series pages,
   "Surprise me", search in plain words ("funny 90s"), watching together, dialogue search,
   sign-in for TVs by code, viewing statistics and a rating map of every series.
+- Discover: browse everything TMDB knows and keep a shared wish list of what is missing.
+  Kodiac does not download anything itself.
 - **Persistent playback UI.** A shared player survives catalog navigation. TanStack
   Virtual bounds rendered catalog rows; motion and ambient artwork respect the
   existing client controls.

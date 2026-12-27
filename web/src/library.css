@@ -137,24 +137,7 @@
 }
 .sort-select {
   flex: none;
-  width: 200px;
-  min-height: 44px;
-  border: 0;
-  border-radius: 8px;
-  background-color: var(--surface);
-  /* Chevron from two gradients: the server's CSP blocks data: images. */
-  background-image:
-    linear-gradient(45deg, #0000 50%, var(--secondary) 50%),
-    linear-gradient(135deg, var(--secondary) 50%, #0000 50%);
-  background-position:
-    right 20px center,
-    right 15px center;
-  background-size: 5px 5px;
-  background-repeat: no-repeat;
-  color: var(--text);
-  font-size: 14px;
-  padding: 0 38px 0 14px;
-  appearance: none;
+  width: 188px;
 }
 .genre-chips {
   display: flex;
@@ -255,7 +238,6 @@
   .sort-select {
     width: 128px;
     font-size: 13px;
-    padding-inline: 12px 32px;
-    background-position: right 12px center;
+    padding-inline: 12px 10px;
   }
 }

@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { choose, select } from "./select";
 
 async function login(page: Page) {
   await page.goto("/");
@@ -54,12 +55,8 @@ test("transcoding limits save from the transcoding page and survive a reload", a
     await page
       .getByRole("button", { name: "Transcoding", exact: true })
       .click();
-    await page
-      .getByRole("combobox", { name: "Maximum resolution", exact: true })
-      .selectOption("720");
-    await page
-      .getByRole("combobox", { name: "Video bitrate", exact: true })
-      .selectOption("8");
+    await choose(page, "Maximum resolution", "720p");
+    await choose(page, "Video bitrate", "8 Mbit/s");
     const saved = page.waitForRequest(
       (r) =>
         r.method() === "POST" &&
@@ -81,12 +78,8 @@ test("transcoding limits save from the transcoding page and survive a reload", a
     await page
       .getByRole("button", { name: "Transcoding", exact: true })
       .click();
-    await expect(
-      page.getByRole("combobox", { name: "Maximum resolution", exact: true }),
-    ).toHaveValue("720");
-    await expect(
-      page.getByRole("combobox", { name: "Video bitrate", exact: true }),
-    ).toHaveValue("8");
+    await expect(select(page, "Maximum resolution")).toHaveText("720p");
+    await expect(select(page, "Video bitrate")).toHaveText("8 Mbit/s");
   } finally {
     await page.request.post("/api/v1/settings", {
       data: { transcode_max_height: "1080", transcode_bitrate: "auto" },

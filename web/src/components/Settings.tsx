@@ -1,3 +1,6 @@
+import { Select } from "./Select";
+import { PasswordInput } from "./PasswordInput";
+import { ProfileFace } from "./Profiles";
 import { AccountSettings, Backups } from "./AccountSettings";
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -26,7 +29,7 @@ import {
 import { api, message } from "../api";
 import { AutopilotSettings, LibraryHints } from "../aether/AutopilotSettings";
 import { useSession } from "../store";
-import type { Preferences, User } from "../types";
+import type { Preferences, Title, User } from "../types";
 import { UnknownTitles } from "./FixMatch";
 import { TranscodingSettings } from "./TranscodingSettings";
 import { LookSettings, WatchingSettings } from "./DeviceSettings";
@@ -120,6 +123,14 @@ const icons: Record<string, LucideIcon> = {
   account: KeyRound,
   system: Stethoscope,
 };
+function SettingsIcon({ id }: { id: string }) {
+  const Icon = icons[id];
+  return (
+    <span className="settings-icon" data-tone={id}>
+      <Icon size={18} />
+    </span>
+  );
+}
 const bytes = (n?: number | null) =>
   n == null
     ? "Unavailable"
@@ -136,7 +147,11 @@ export const homeLabels: Record<string, string> = {
   series: "Unwatched series",
   recent: "Recently added",
 };
-const languages = [
+const roles = [
+  ["user", "User"],
+  ["admin", "Administrator"],
+] as const;
+const languages: [string, string][] = [
   ["eng", "English"],
   ["deu", "German"],
   ["fra", "French"],
@@ -169,12 +184,17 @@ export function Settings({
   onClose,
   onPreferences,
   onDirtyChange,
+  titles,
 }: {
   onClose: () => void;
   onPreferences: (p: Preferences) => void;
   onDirtyChange: (dirty: boolean) => void;
+  titles: Title[];
 }) {
   const user = useSession((s) => s.user)!;
+  const profile = useSession((s) =>
+    s.profiles.find((p) => p.id === s.profileId),
+  );
   const [tab, setTab] = useState("");
   const [statsRevision, setStatsRevision] = useState(0);
   const [statsError, setStatsError] = useState("");
@@ -188,6 +208,7 @@ export function Settings({
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [newRole, setNewRole] = useState<"user" | "admin">("user");
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
     onDirtyChange(dirty);
@@ -361,7 +382,7 @@ export function Settings({
         ]
       : []),
   ] as [string, string[][]][];
-  const titles: Record<string, string> = {
+  const names: Record<string, string> = {
     "": "Overview",
     server: "Server overview",
     home: "Home screen",
@@ -424,21 +445,20 @@ export function Settings({
             aria-current={!tab ? "page" : undefined}
             onClick={() => go("")}
           >
-            <LayoutGrid size={18} />
+            <SettingsIcon id="" />
             Overview
           </button>
           {sections.map(([group, tabs]) => (
             <div key={group}>
               <h2>{group}</h2>
               {tabs.map(([id, label]) => {
-                const Icon = icons[id];
                 return (
                   <button
                     key={id}
                     aria-current={tab === id ? "page" : undefined}
                     onClick={() => go(id)}
                   >
-                    <Icon size={18} />
+                    <SettingsIcon id={id} />
                     {label}
                   </button>
                 );
@@ -446,8 +466,13 @@ export function Settings({
             </div>
           ))}
         </nav>
-        <section className="settings-body" aria-label={titles[tab]}>
-          {tab && <h2 tabIndex={-1}>{titles[tab]}</h2>}
+        <section className="settings-body" aria-label={names[tab]}>
+          {tab && (
+            <h2 tabIndex={-1}>
+              <SettingsIcon id={tab} />
+              {names[tab]}
+            </h2>
+          )}
           {statsError && (
             <div className="settings-alert" role="alert">
               <span>Server data could not refresh. {statsError}</span>
@@ -463,11 +488,12 @@ export function Settings({
             <div className="settings-overview">
               <div className="settings-account">
                 <span className="profile-tile tone-0">
-                  {user.username.slice(0, 1).toUpperCase()}
+                  <ProfileFace profile={profile} />
                 </span>
                 <div>
-                  <strong>{user.username}</strong>
+                  <strong>{profile?.name || user.username}</strong>
                   <p>
+                    Signed in as {user.username} ·{" "}
                     {user.is_admin
                       ? "Administrator account"
                       : "Personal account"}
@@ -479,9 +505,8 @@ export function Settings({
                   <h2>
                     {group === "Server" ? "Server administration" : "Personal"}
                   </h2>
-                  <div className="settings-group">
+                  <div className="settings-tiles">
                     {tabs.map(([id, label]) => {
-                      const Icon = icons[id];
                       return (
                         <button
                           className="settings-destination"
@@ -489,7 +514,7 @@ export function Settings({
                           key={id}
                           onClick={() => go(id)}
                         >
-                          <Icon size={20} />
+                          <SettingsIcon id={id} />
                           <span className="settings-destination-text">
                             <strong>{label}</strong>
                             <small>{descriptions[id]}</small>
@@ -676,23 +701,19 @@ export function Settings({
                   title="Preferred audio language"
                   help="Kodiac picks the audio track in this language when a title has one."
                 >
-                  <select
+                  <Select
+                    label="Preferred audio language"
                     disabled={!p || busy}
                     value={p?.audio_language_preference || "eng"}
-                    onChange={(e) =>
-                      updateP({ audio_language_preference: e.target.value })
+                    options={languages}
+                    onChange={(value) =>
+                      updateP({ audio_language_preference: value })
                     }
-                  >
-                    {languages.map(([id, label]) => (
-                      <option key={id} value={id}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </Row>
               </div>
               <AutopilotSettings />
-              <WatchingSettings />
+              <WatchingSettings titles={titles} />
             </>
           )}
           {tab === "metadata" && (
@@ -712,8 +733,7 @@ export function Settings({
                     </span>
                   </span>
                   <span className="input-action">
-                    <input
-                      type="password"
+                    <PasswordInput
                       autoComplete="off"
                       value={key}
                       onChange={(e) => {
@@ -853,16 +873,14 @@ export function Settings({
                       <strong>{account.username}</strong>
                       {account.id === user.id && <small>You</small>}
                     </span>
-                    <label className="sr-only" htmlFor={`role-${account.id}`}>
-                      Role for {account.username}
-                    </label>
                     <div className="settings-row-control">
-                      <select
-                        id={`role-${account.id}`}
+                      <Select
+                        label={`Role for ${account.username}`}
                         disabled={busy || account.id === user.id}
-                        value={String(account.is_admin)}
-                        onChange={(e) => {
-                          const is_admin = e.target.value === "true";
+                        value={account.is_admin ? "admin" : "user"}
+                        options={roles}
+                        onChange={(value) => {
+                          const is_admin = value === "admin";
                           void action(async () => {
                             await api(
                               `/api/v1/users/${encodeURIComponent(account.id)}/role`,
@@ -881,10 +899,7 @@ export function Settings({
                             setStatus("Role updated.");
                           });
                         }}
-                      >
-                        <option value="false">User</option>
-                        <option value="true">Administrator</option>
-                      </select>
+                      />
                       {account.id !== user.id && (
                         <button
                           className="icon-button"
@@ -938,7 +953,7 @@ export function Settings({
                         body: JSON.stringify({
                           username: data.get("username"),
                           password: data.get("password"),
-                          is_admin: data.get("role") === "admin",
+                          is_admin: newRole === "admin",
                         }),
                       });
                       setUsers((rows) => [...rows, created]);
@@ -970,10 +985,9 @@ export function Settings({
                       </span>
                     </span>
                     <span className="settings-row-control">
-                      <input
+                      <PasswordInput
                         aria-label="Initial password"
                         name="password"
-                        type="password"
                         autoComplete="new-password"
                         minLength={12}
                         maxLength={1024}
@@ -987,10 +1001,13 @@ export function Settings({
                       <strong>Account role</strong>
                     </span>
                     <span className="settings-row-control">
-                      <select name="role" disabled={busy}>
-                        <option value="user">User</option>
-                        <option value="admin">Administrator</option>
-                      </select>
+                      <Select
+                        label="Account role"
+                        disabled={busy}
+                        value={newRole}
+                        options={roles}
+                        onChange={setNewRole}
+                      />
                     </span>
                   </label>
                   <div className="settings-row settings-row-action">

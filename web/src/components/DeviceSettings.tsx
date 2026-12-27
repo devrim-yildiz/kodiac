@@ -1,6 +1,9 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { accents, usePrefs } from "../prefs";
 import type { Prefs } from "../prefs";
+import type { Title } from "../types";
+import { hiRes } from "./shared";
 
 function Toggle({
   title,
@@ -104,9 +107,44 @@ const backgrounds: [Prefs["subtitleBackground"], string][] = [
   ["shade", "Shaded"],
   ["solid", "Solid black"],
 ];
+/** All options side by side; a menu would hide what there is. */
+function Choice<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: [T, string][];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="settings-row">
+      <span className="settings-row-text">
+        <strong>{label}</strong>
+      </span>
+      <div className="choice" role="group" aria-label={label}>
+        {options.map(([id, name]) => (
+          <button
+            key={id}
+            aria-pressed={id === value}
+            onClick={() => onChange(id)}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 /** What the player does by itself on this device. */
-export function WatchingSettings() {
+export function WatchingSettings({ titles }: { titles: Title[] }) {
   const { subtitleSize, subtitleBackground, change } = usePrefs();
+  const [scene] = useState(() => {
+    const scenes = titles.filter((t) => t.backdrop_url);
+    return scenes[Math.floor(Math.random() * scenes.length)];
+  });
   return (
     <>
       <h3>On this device</h3>
@@ -121,55 +159,29 @@ export function WatchingSettings() {
           title="Start the next episode"
           help="Count down during the credits and continue. Off shows only the button."
         />
-        <label className="settings-row">
-          <span className="settings-row-text">
-            <strong>Subtitle size</strong>
-          </span>
-          <span className="settings-row-control">
-            <select
-              value={subtitleSize}
-              onChange={(e) =>
-                change({
-                  subtitleSize: e.target.value as Prefs["subtitleSize"],
-                })
-              }
-            >
-              {sizes.map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </span>
-        </label>
-        <label className="settings-row">
-          <span className="settings-row-text">
-            <strong>Subtitle background</strong>
-          </span>
-          <span className="settings-row-control">
-            <select
-              value={subtitleBackground}
-              onChange={(e) =>
-                change({
-                  subtitleBackground: e.target
-                    .value as Prefs["subtitleBackground"],
-                })
-              }
-            >
-              {backgrounds.map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </span>
-        </label>
       </div>
-      <div
-        className={`subtitle-sample is-${subtitleSize} on-${subtitleBackground}`}
-        aria-hidden="true"
-      >
-        <span>So this is how it reads from the sofa.</span>
+      <h3>Subtitle look</h3>
+      <div className="settings-group subtitle-look">
+        <div
+          className={`subtitle-sample is-${subtitleSize} on-${subtitleBackground}`}
+          aria-hidden="true"
+        >
+          {scene && <img src={hiRes(scene.backdrop_url)!} alt="" />}
+          <span>We are not alone up here.</span>
+          {scene && <small>{scene.title}</small>}
+        </div>
+        <Choice
+          label="Subtitle size"
+          value={subtitleSize}
+          options={sizes}
+          onChange={(value) => change({ subtitleSize: value })}
+        />
+        <Choice
+          label="Subtitle background"
+          value={subtitleBackground}
+          options={backgrounds}
+          onChange={(value) => change({ subtitleBackground: value })}
+        />
       </div>
     </>
   );

@@ -114,7 +114,24 @@ export function PreviewCard({
     );
     node.style.left = `${left}px`;
     node.style.top = `${top}px`;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    // Captions of the posters underneath would stick out from behind the card.
+    const covered = [
+      ...document.querySelectorAll(".title-card, .resume-card"),
+    ].filter((other) =>
+      [...other.querySelectorAll("h3, p")].some((text) => {
+        const box = text.getBoundingClientRect();
+        return (
+          box.right > left - 8 &&
+          box.left < left + width + 8 &&
+          box.bottom > top - 8 &&
+          box.top < top + height + 8
+        );
+      }),
+    );
+    covered.forEach((other) => other.classList.add("is-covered"));
+    const uncover = () =>
+      covered.forEach((other) => other.classList.remove("is-covered"));
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return uncover;
     // Grows out of the poster it belongs to.
     const x = anchor.left + anchor.width / 2 - (left + width / 2);
     const y = anchor.top + anchor.height / 2 - (top + height / 2);
@@ -128,6 +145,7 @@ export function PreviewCard({
       ],
       { duration: 260, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
     );
+    return uncover;
   }, [item, anchor]);
   if (!item || !anchor) return null;
   const run = (action: (item: Title) => void) => () => {
@@ -191,7 +209,7 @@ export function PreviewCard({
           <button
             className="round-button preview-more"
             aria-label={`More about ${item.title}`}
-            title="More info"
+            data-tip="More info"
             onClick={run(onOpen)}
           >
             <ChevronDown size={21} />

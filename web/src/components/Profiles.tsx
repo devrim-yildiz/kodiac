@@ -23,7 +23,32 @@ export function ProfileFace({ profile }: { profile?: Profile }) {
   );
 }
 
-const CHOICES = 23;
+/** Drawn for Kodiac; the files are in public/avatars. */
+const avatars = [
+  "kodiak",
+  "fox",
+  "cat",
+  "panda",
+  "penguin",
+  "owl",
+  "koala",
+  "frog",
+  "dragon",
+  "unicorn",
+  "hero",
+  "ninja",
+  "pirate",
+  "wizard",
+  "vampire",
+  "detective",
+  "astronaut",
+  "alien",
+  "robot",
+  "monster",
+  "ghost",
+  "popcorn",
+];
+const CHOICES = 24;
 const mixed = <T,>(items: T[]) =>
   items
     .map((item) => [Math.random(), item] as const)
@@ -69,7 +94,9 @@ export function ProfileDialog({
       setBusy(false);
     }
   };
-  const known = choices.some((t) => t.poster_url === picture);
+  const known =
+    picture.startsWith("/avatars/") ||
+    choices.some((t) => t.poster_url === picture);
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <Dialog.Portal>
@@ -117,19 +144,39 @@ export function ProfileDialog({
                 autoComplete="off"
               />
             </label>
+            <fieldset className="profile-pictures">
+              <legend>Characters</legend>
+              <div>
+                <button
+                  type="button"
+                  className="no-picture"
+                  aria-label="First letter of the name"
+                  aria-pressed={!picture}
+                  onClick={() => setPicture("")}
+                >
+                  Aa
+                </button>
+                {avatars.map((name) => {
+                  const src = `/avatars/${name}.svg`;
+                  return (
+                    <button
+                      type="button"
+                      key={name}
+                      aria-label={name[0].toUpperCase() + name.slice(1)}
+                      aria-pressed={picture === src}
+                      onClick={() => setPicture(src)}
+                    >
+                      <img className="profile-face" src={src} alt="" />
+                      {picture === src && <Check size={20} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
             {choices.length > 0 && (
               <fieldset className="profile-pictures">
                 <legend>Picture from your library</legend>
                 <div>
-                  <button
-                    type="button"
-                    className="no-picture"
-                    aria-label="First letter of the name"
-                    aria-pressed={!picture}
-                    onClick={() => setPicture("")}
-                  >
-                    Aa
-                  </button>
                   {picture && !known && (
                     <button
                       type="button"

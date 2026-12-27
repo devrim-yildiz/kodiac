@@ -266,14 +266,18 @@ input[type="checkbox"] {
   align-items: center;
   z-index: 40;
 }
+/* Scrolling lets a haze settle behind the bar that thins out downwards: no edge, no jump. */
 .navigation::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: 0 0 -36px;
   z-index: -1;
-  background: var(--bg);
+  pointer-events: none;
+  background: linear-gradient(#08080af2, #08080ad9 52%, #08080a00);
+  backdrop-filter: blur(16px);
+  mask: linear-gradient(#000 60%, #0000);
   opacity: 0;
-  transition: opacity 300ms ease-out;
+  transition: opacity 600ms ease-out;
 }
 .navigation.is-scrolled::before {
   opacity: 1;
@@ -629,6 +633,13 @@ input[type="checkbox"] {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+.title-card > :is(h3, p),
+.resume-card > :is(h3, p) {
+  transition: opacity 160ms ease-out;
+}
+.is-covered > :is(h3, p) {
+  opacity: 0;
 }
 .poster-quality .quality-badge {
   background: #08080acc;

@@ -1,0 +1,298 @@
+/* Discover: titles beyond the library and the wish list */
+.discover {
+  padding-bottom: 90px;
+}
+.discover > header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 32px;
+  margin-bottom: 28px;
+}
+.discover h1 {
+  font-size: clamp(40px, 5vw, 68px);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1;
+}
+.discover > header p {
+  max-width: 62ch;
+  margin-top: 14px;
+  color: var(--secondary);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.discover-tools {
+  position: sticky;
+  z-index: 6;
+  top: 74px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 -12px 20px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(18px);
+}
+.discover-tools .search-box {
+  flex: 1;
+}
+.discover-tools input::-webkit-search-cancel-button {
+  display: none;
+}
+.discover-tools .select {
+  width: 190px;
+}
+.find-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 28px 16px;
+}
+.find-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 0;
+  border-radius: 12px;
+  text-align: left;
+}
+.find-card strong {
+  margin-top: 9px;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.find-card small {
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.find-poster {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 2/3;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 0 0 0 #fff0;
+  transition:
+    scale 260ms var(--ease),
+    box-shadow 200ms ease-out;
+}
+.find-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.find-poster b {
+  padding: 16px;
+  text-align: center;
+}
+.find-poster em {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 8px;
+  background: #0d0d11d9;
+  color: #f1f1f4;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 650;
+}
+.find-poster em.is-here {
+  background: #1f7a4ae6;
+  color: #fff;
+}
+@media (hover: hover) {
+  .find-card:hover .find-poster {
+    scale: 1.035;
+    box-shadow:
+      0 0 0 2px #ffffffd9,
+      0 18px 40px #000a;
+  }
+}
+.find-busy {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px;
+  color: var(--secondary);
+}
+.find-arrived {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 22px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: #1f7a4a40;
+  color: #a6ecc4;
+  font-size: 14px;
+}
+.find-sheet {
+  position: fixed;
+  z-index: 90;
+  top: 50%;
+  left: 50%;
+  width: min(820px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  border-radius: 20px;
+  background: #19191d;
+  box-shadow: 0 30px 90px #000c;
+  translate: -50% -50%;
+  animation: find-in 300ms var(--ease);
+}
+@keyframes find-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+.find-art {
+  position: relative;
+  aspect-ratio: 16/8;
+  background: #24242b;
+}
+.find-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.find-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, #19191d, #19191d00 65%);
+}
+.find-body {
+  position: relative;
+  margin-top: -72px;
+  padding: 0 32px 32px;
+}
+.find-body h2 {
+  font-size: clamp(28px, 4vw, 42px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+.find-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  color: #c6c6cf;
+  font-size: 14px;
+}
+.find-facts b {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+}
+.find-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 22px 0;
+}
+.find-plot {
+  max-width: 70ch;
+  color: #d6d6dd;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.find-cast {
+  margin-top: 16px;
+  color: #c6c6cf;
+  font-size: 14px;
+}
+.find-cast span {
+  color: var(--secondary);
+}
+@media (max-width: 1000px) {
+  .discover-tools {
+    flex-wrap: wrap;
+  }
+  .discover-tools .search-box {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 640px) {
+  .discover {
+    padding-bottom: 120px;
+  }
+  .discover > header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 18px;
+    margin-bottom: 14px;
+  }
+  .discover > header p {
+    font-size: 14px;
+  }
+  .discover-tools {
+    position: static;
+    gap: 10px;
+  }
+  .discover-tools > .choice {
+    flex-basis: 100%;
+  }
+  .discover-tools .select {
+    flex: 1;
+    width: 0;
+  }
+  .find-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px 10px;
+  }
+  .find-card strong {
+    font-size: 13px;
+  }
+  .find-card small {
+    font-size: 11.5px;
+  }
+  .find-poster em {
+    right: 5px;
+    bottom: 5px;
+    left: 5px;
+    padding: 5px 2px;
+    font-size: 10.5px;
+  }
+  .find-body {
+    padding: 0 18px 24px;
+  }
+  .find-sheet {
+    top: auto;
+    bottom: 0;
+    width: 100%;
+    max-height: 90dvh;
+    border-radius: 20px 20px 0 0;
+    translate: -50% 0;
+  }
+  .find-actions > button {
+    flex: 1 1 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .find-sheet {
+    animation: none;
+  }
+  .find-poster {
+    transition: none;
+  }
+}

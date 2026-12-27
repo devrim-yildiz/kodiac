@@ -3213,3 +3213,83 @@ async fn a_television_signs_in_with_a_code_that_works_once() {
         .await;
     assert_eq!(again.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn wishes_are_shared_and_notice_what_arrived() {
+    let mut f = Fixture::new().await;
+    std::sync::Arc::make_mut(&mut f.state.config).tmdb_token = Some("not-a-real-key".into());
+    f.app = router(f.state.clone()).unwrap();
+    let key = serde_json::to_string(&(
+        "movie/77",
+        [("append_to_response", "credits,videos".to_string())],
+        "en-US",
+    ))
+    .unwrap();
+    sqlx::query("INSERT INTO metadata_cache(cache_key,response_json) VALUES(?,?)")
+        .bind(key)
+        .bind(
+            json!({"id":77,"title":"Wanted","release_date":"2008-06-12","poster_path":"/w.jpg"})
+                .to_string(),
+        )
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let path = "/api/v1/wishes/movie/77";
+    for _ in 0..2 {
+        let answer = f.request("PUT", path, &[], Value::Null).await;
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    }
+    let list = value(f.request("GET", "/api/v1/wishes", &[], Value::Null).await).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["title"], "Wanted");
+    assert_eq!(list["items"][0]["mine"], true);
+    assert!(list["items"][0]["library_id"].is_null());
+    sqlx::query("UPDATE movies SET tmdb_id=77 WHERE id=?")
+        .bind(&f.item)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let list = value(f.request("GET", "/api/v1/wishes", &[], Value::Null).await).await;
+    assert_eq!(list["items"][0]["library_id"], f.item);
+    for (path, status) in [
+        (path, StatusCode::NO_CONTENT),
+        (path, StatusCode::NOT_FOUND),
+    ] {
+        let answer = f.request("DELETE", path, &[], Value::Null).await;
+        assert_eq!(answer.status(), status);
+    }
+    let odd = f
+        .request(
+            "GET",
+            "/api/v1/discover/picture/w342/..%2Fkey.jpg",
+            &[],
+            Value::Null,
+        )
+        .await;
+    assert_eq!(odd.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn statistics_count_what_ran_here_not_what_was_marked() {
+    let f = Fixture::new().await;
+    f.request(
+        "PUT",
+        &format!("/api/v1/titles/{}/watched", f.item),
+        &[],
+        json!({"watched":true}),
+    )
+    .await;
+    let finished = async || {
+        let answer = f
+            .request("GET", "/api/v1/statistics", &[], Value::Null)
+            .await;
+        value(answer).await["movies_finished"].as_i64()
+    };
+    assert_eq!(finished().await, Some(0));
+    sqlx::query("INSERT INTO watch_time(profile_id,media_item_id,day,hour,seconds) SELECT id,?,'2026-01-01',20,90 FROM profiles")
+        .bind(&f.item)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(finished().await, Some(1));
+}

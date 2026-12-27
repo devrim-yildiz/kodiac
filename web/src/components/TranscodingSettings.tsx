@@ -1,3 +1,4 @@
+import { Select } from "./Select";
 import "../transcoding.css";
 
 const DEFAULTS: Record<string, string> = {
@@ -140,77 +141,66 @@ export function TranscodingSettings({
       </div>
       <label>
         Video encoder
-        <select
+        <Select
+          label="Video encoder"
           value={hw}
-          onChange={(e) => onChange("hw_accel", e.target.value)}
-        >
-          <option value="auto">Automatic</option>
-          <option value="software">Software</option>
-          {HARDWARE.filter(
-            ([id]) => !encoders.length || encoders.includes(id) || id === hw,
-          ).map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-              {encoders.length > 0 && !encoders.includes(id)
-                ? " (Not found on this server)"
-                : ""}
-            </option>
-          ))}
-        </select>
+          options={[
+            ["auto", "Automatic"],
+            ["software", "Software"],
+            ...HARDWARE.filter(
+              ([id]) => !encoders.length || encoders.includes(id) || id === hw,
+            ).map(
+              ([id, label]) =>
+                [
+                  id,
+                  encoders.length > 0 && !encoders.includes(id)
+                    ? `${label} (Not found on this server)`
+                    : label,
+                ] as const,
+            ),
+          ]}
+          onChange={(value) => onChange("hw_accel", value)}
+        />
       </label>
       <label>
         Maximum resolution
-        <select
+        <Select
+          label="Maximum resolution"
           value={height}
-          onChange={(e) => onChange("transcode_max_height", e.target.value)}
-        >
-          {HEIGHTS.map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
+          options={HEIGHTS}
+          onChange={(value) => onChange("transcode_max_height", value)}
+        />
       </label>
       <label>
         Video bitrate
-        <select
+        <Select
+          label="Video bitrate"
           value={v.transcode_bitrate}
-          onChange={(e) => onChange("transcode_bitrate", e.target.value)}
-        >
-          <option value="auto">Automatic ({autoBitrate(height)} Mbit/s)</option>
-          {BITRATES.map((b) => (
-            <option key={b} value={b}>
-              {b} Mbit/s
-            </option>
-          ))}
-        </select>
+          options={[
+            ["auto", `Automatic (${autoBitrate(height)} Mbit/s)`],
+            ...BITRATES.map((b) => [String(b), `${b} Mbit/s`] as const),
+          ]}
+          onChange={(value) => onChange("transcode_bitrate", value)}
+        />
       </label>
       <label>
         Audio bitrate
-        <select
+        <Select
+          label="Audio bitrate"
           value={v.transcode_audio_bitrate}
-          onChange={(e) => onChange("transcode_audio_bitrate", e.target.value)}
-        >
-          {AUDIO.map((a) => (
-            <option key={a} value={a}>
-              {a} kbit/s
-            </option>
-          ))}
-        </select>
+          options={AUDIO.map((a) => [String(a), `${a} kbit/s`] as const)}
+          onChange={(value) => onChange("transcode_audio_bitrate", value)}
+        />
       </label>
       <label>
         Software speed
-        <select
+        <Select
+          label="Software speed"
           disabled={hardwareChosen}
           value={v.transcode_preset}
-          onChange={(e) => onChange("transcode_preset", e.target.value)}
-        >
-          {SPEEDS.map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
+          options={SPEEDS}
+          onChange={(value) => onChange("transcode_preset", value)}
+        />
         <span className="field-hint">
           {hardwareChosen
             ? "Not used when a hardware encoder is selected."

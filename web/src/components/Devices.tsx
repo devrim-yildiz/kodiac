@@ -29,8 +29,9 @@ export function DevicesButton() {
   return (
     <button
       className={`icon-button devices-button ${playing ? "is-live" : ""}`}
+      data-tip="Play on another device"
+      data-tip-side="below left"
       aria-label={playing ? "Other devices, one is playing" : "Other devices"}
-      title="Other devices"
       onClick={async () => {
         if (document.fullscreenElement)
           await document.exitFullscreen().catch(() => {});

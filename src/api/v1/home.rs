@@ -198,15 +198,30 @@ async fn build(s: &AppState, profile: &str) -> Result<Value> {
     );
     let mut seen = recommend::seen(&plays);
     seen.extend(reactions.iter().filter(|r| r.1 < 0).map(|r| r.0.clone()));
-    let recommended = recommend::rank(
-        &library,
-        &recommend::taste(&library, &weights),
-        &seen,
-        &HashSet::new(),
-        24,
-    );
-    let last: Option<(String, String)> = sqlx::query_as("SELECT COALESCE(s.id,i.id),COALESCE(s.title,i.title) FROM playback_history h JOIN media_items i ON i.id=h.media_item_id AND i.available=1 LEFT JOIN episodes e ON e.id=i.id LEFT JOIN seasons se ON se.id=e.season_id LEFT JOIN shows s ON s.id=se.show_id WHERE h.profile_id=? ORDER BY h.updated_at DESC,i.id LIMIT 1")
-        .bind(profile).fetch_optional(&s.pool).await?;
+    seen.extend(recommend::earlier_parts(&library, &seen));
+    let none = HashSet::new();
+    // The row names one title, so it follows that title. Without enough of a match it follows
+    // the profile's taste and names nothing.
+    let mut because = recommend::latest(&plays).map(str::to_owned);
+    let mut recommended = because
+        .as_deref()
+        .and_then(|id| library.get(id))
+        .map(|f| recommend::rank(&library, &recommend::Seed::of(f), &seen, &none, 24))
+        .unwrap_or_default();
+    if recommended.len() < 6 {
+        because = None;
+        let taste = recommend::taste(&library, &weights);
+        recommended = recommend::rank(&library, &taste, &seen, &none, 24);
+    }
+    let because: Option<String> = match because {
+        Some(id) => {
+            sqlx::query_scalar("SELECT title FROM cinematic_titles WHERE id=?")
+                .bind(id)
+                .fetch_optional(&s.pool)
+                .await?
+        }
+        None => None,
+    };
     let members: Vec<(String, String, String)> = sqlx::query_as("SELECT c.id,c.title,i.id FROM collections c JOIN collection_members cm ON cm.collection_id=c.id JOIN media_items i ON i.id=cm.movie_id AND i.available=1 AND i.kind='movie' WHERE c.id IN(SELECT id FROM collection_aliases WHERE id=collection_id) ORDER BY c.title,c.id,i.year,i.title,i.id")
         .fetch_all(&s.pool).await?;
     let mut groups: Vec<(String, String, Vec<String>, usize)> = Vec::new();
@@ -249,7 +264,7 @@ async fn build(s: &AppState, profile: &str) -> Result<Value> {
         "continue_watching":continue_row(s,profile).await?,
         "recently_added":shelf(&recent),"top_rated":shelf(&top),"top_ten":shelf(&popular),
         "my_list":shelf(&listed),"collections":collections,
-        "because_you_watched":shelf(&recommended),"because_title":last.map(|x|x.1),
+        "because_you_watched":shelf(&recommended),"because_title":because,
         "trending_shows":shelf(&trending)
     }))
 }
@@ -503,7 +518,8 @@ async fn statistics(
         .bind(p).fetch_all(&s.pool).await?;
     let genres: Vec<(String, i64)> = sqlx::query_as("SELECT json_extract(g.value,'$.name') name,sum(w.seconds) n FROM watch_time w LEFT JOIN movies m ON m.id=w.media_item_id LEFT JOIN episodes e ON e.id=w.media_item_id LEFT JOIN seasons se ON se.id=e.season_id LEFT JOIN shows s ON s.id=se.show_id,json_each(COALESCE(m.genres_json,s.genres_json,'[]')) g WHERE w.profile_id=? AND name IS NOT NULL GROUP BY name ORDER BY n DESC,name LIMIT 8")
         .bind(p).fetch_all(&s.pool).await?;
-    let (movies, episodes): (i64, i64) = sqlx::query_as("SELECT COALESCE(sum(i.kind='movie'),0),COALESCE(sum(i.kind='episode'),0) FROM playback_history h JOIN media_items i ON i.id=h.media_item_id WHERE h.profile_id=? AND h.completed=1")
+    // A mark says "I know this one"; only what ran here for at least half its length counts.
+    let (movies, episodes): (i64, i64) = sqlx::query_as("SELECT COALESCE(sum(i.kind='movie'),0),COALESCE(sum(i.kind='episode'),0) FROM playback_history h JOIN media_items i ON i.id=h.media_item_id WHERE h.profile_id=?1 AND h.completed=1 AND (SELECT sum(w.seconds) FROM watch_time w WHERE w.profile_id=?1 AND w.media_item_id=h.media_item_id)>=COALESCE(i.runtime_seconds,0)/2")
         .bind(p).fetch_one(&s.pool).await?;
     let ids: Vec<String> = top.iter().map(|t| t.0.clone()).collect();
     let mut titles = titles_in_order(&s, &ids).await?;

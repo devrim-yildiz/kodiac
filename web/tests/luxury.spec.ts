@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { choose } from "./select";
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await page.getByLabel("Username", { exact: true }).fill("admin");
@@ -32,7 +33,7 @@ test("personal playback and server settings are organized by task", async ({
   await page.getByRole("button", { name: "Libraries", exact: true }).click();
   await expect(page.locator(".path-list code")).toHaveCount(3);
   await page.getByRole("button", { name: "Playback", exact: true }).click();
-  await page.getByLabel("Preferred audio language").selectOption("deu");
+  await choose(page, "Preferred audio language", "German");
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByText("Changes saved.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Diagnostics", exact: true }).click();

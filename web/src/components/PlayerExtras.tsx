@@ -1,8 +1,8 @@
 import { card } from "./shared";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { ListVideo, X } from "lucide-react";
+import { AudioLines, ListVideo, Play, X } from "lucide-react";
 import { allPages, api } from "../api";
 import { OpticalArtwork } from "../aether/OpticalArtwork";
 import { useTitles } from "../titles";
@@ -25,6 +25,10 @@ export function EpisodePicker({
 }) {
   const [open, setOpen] = useState(false);
   const [episodes, setEpisodes] = useState<Title[]>([]);
+  const [seen, setSeen] = useState<
+    Record<string, { position_ticks: number; completed: boolean }>
+  >({});
+  const profile = useSession((s) => s.profileId);
   useEffect(() => {
     if (!open || !item.season_id) return;
     const a = new AbortController();
@@ -34,8 +38,26 @@ export function EpisodePicker({
     )
       .then(setEpisodes)
       .catch(() => {});
+    if (item.show_id)
+      api<{
+        episodes: Record<
+          string,
+          { position_ticks: number; completed: boolean }
+        >;
+      }>(
+        `/api/v1/shows/${idPath(item.show_id)}/progress?profile_id=${idPath(profile)}`,
+        { signal: a.signal },
+      )
+        .then((answer) => setSeen(answer.episodes))
+        .catch(() => {});
     return () => a.abort();
-  }, [open, item.season_id]);
+  }, [open, item.season_id, item.show_id, profile]);
+  // Once per opening. The player redraws this menu several times a second,
+  // so scrolling while drawing would pull the list back all the time.
+  const current = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (open) current.current?.scrollIntoView({ block: "center" });
+  }, [open, episodes]);
   if (!item.season_id) return null;
   return (
     <Menu.Root
@@ -49,7 +71,7 @@ export function EpisodePicker({
         <button
           className="icon-button episodes-button"
           aria-label="Episodes"
-          title="Episodes"
+          data-tip="Episodes"
         >
           <ListVideo size={23} />
         </button>
@@ -62,58 +84,76 @@ export function EpisodePicker({
           align="end"
           aria-label="Episodes"
         >
-          <Menu.Label className="menu-label">
-            {item.season_number ? `Season ${item.season_number}` : "Episodes"}
+          <Menu.Label className="episode-menu-head">
+            <strong>
+              {item.season_number ? `Season ${item.season_number}` : "Episodes"}
+            </strong>
+            {episodes.length > 0 && <span>{episodes.length} episodes</span>}
           </Menu.Label>
-          {episodes.map((e) => (
-            <Menu.Item
-              key={e.id}
-              className="menu-item"
-              aria-current={e.id === item.id || undefined}
-              ref={(node) => {
-                if (node && e.id === item.id)
-                  node.scrollIntoView({ block: "center" });
-              }}
-              onSelect={() => {
-                if (e.id !== item.id)
-                  onPick({
-                    ...e,
-                    show_id: item.show_id,
-                    show_title: item.show_title,
-                    season_number: item.season_number,
-                  });
-              }}
-            >
-              <span className="episode-menu-still">
-                <img
-                  src={card(
-                    e.still_url || `/api/v1/items/${idPath(e.id)}/poster`,
-                  )!}
-                  alt=""
-                  loading="lazy"
-                  onError={(event) => {
-                    event.currentTarget.style.visibility = "hidden";
+          <div className="menu-scroll">
+            {episodes.map((e) => {
+              const now = e.id === item.id;
+              const past = seen[e.id];
+              const share = past?.completed
+                ? 1
+                : (past?.position_ticks ?? 0) / 1e7 / (e.runtime_seconds || 1);
+              return (
+                <Menu.Item
+                  key={e.id}
+                  className="menu-item"
+                  aria-current={now || undefined}
+                  ref={now ? current : undefined}
+                  onSelect={() => {
+                    if (!now)
+                      onPick({
+                        ...e,
+                        show_id: item.show_id,
+                        show_title: item.show_title,
+                        season_number: item.season_number,
+                      });
                   }}
-                />
-              </span>
-              <span className="sheet-copy">
-                <strong>{e.title}</strong>
-                <small>
-                  {[
-                    episodeCode(
-                      item.season_number,
-                      e.episode_number,
-                      e.episode_label,
-                    ),
-                    runtime(e.runtime_seconds),
-                    e.id === item.id && "Playing",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </small>
-              </span>
-            </Menu.Item>
-          ))}
+                >
+                  <span className="episode-menu-still">
+                    <img
+                      src={card(
+                        e.still_url || `/api/v1/items/${idPath(e.id)}/poster`,
+                      )!}
+                      alt=""
+                      loading="lazy"
+                      onError={(event) => {
+                        event.currentTarget.style.visibility = "hidden";
+                      }}
+                    />
+                    {now ? (
+                      <AudioLines size={24} />
+                    ) : (
+                      <Play size={22} fill="currentColor" />
+                    )}
+                    {!now && share > 0.02 && (
+                      <i style={{ width: `${Math.min(100, share * 100)}%` }} />
+                    )}
+                  </span>
+                  <span className="sheet-copy">
+                    <strong>{e.title}</strong>
+                    <small>
+                      {[
+                        now && "Playing now",
+                        episodeCode(
+                          item.season_number,
+                          e.episode_number,
+                          e.episode_label,
+                        ),
+                        runtime(e.runtime_seconds),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                    {e.overview && <p>{e.overview}</p>}
+                  </span>
+                </Menu.Item>
+              );
+            })}
+          </div>
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>

@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { DatabaseBackup, LogOut } from "lucide-react";
+import { DatabaseBackup, KeyRound, LogOut } from "lucide-react";
+import { PasswordInput, PasswordRules } from "./PasswordInput";
 import { api, message } from "../api";
 
 /** Password and signed-in devices of the person using this browser. */
 export function AccountSettings() {
   const [busy, setBusy] = useState(false);
+  const [password, setPassword] = useState("");
+  const [repeat, setRepeat] = useState("");
   const [result, setResult] = useState({ text: "", failed: false });
   const [sessions, setSessions] = useState<number | null>(null);
   useEffect(() => {
@@ -33,61 +36,71 @@ export function AccountSettings() {
         other device.
       </p>
       <form
-        className="settings-group"
+        className="settings-group password-form"
         onSubmit={(e) => {
           e.preventDefault();
           const form = e.currentTarget;
-          const data = new FormData(form);
-          if (data.get("new") !== data.get("repeat")) {
-            setResult({
-              text: "The two new passwords are different.",
-              failed: true,
-            });
-            return;
-          }
+          const current = new FormData(form).get("current");
           void run(async () => {
             await api("/api/v1/me/password", {
               method: "PUT",
-              body: JSON.stringify({
-                current: data.get("current"),
-                new: data.get("new"),
-              }),
+              body: JSON.stringify({ current, new: password }),
             });
             form.reset();
+            setPassword("");
+            setRepeat("");
             return "Password changed.";
           });
         }}
       >
-        {(
-          [
-            ["current", "Current password", "current-password"],
-            ["new", "New password", "new-password"],
-            ["repeat", "Repeat new password", "new-password"],
-          ] as const
-        ).map(([name, label, fill]) => (
-          <label className="settings-row" key={name}>
-            <span className="settings-row-text">
-              <strong>{label}</strong>
-              {name === "new" && (
-                <span className="field-hint">At least 12 characters.</span>
-              )}
-            </span>
-            <span className="settings-row-control">
-              <input
-                name={name}
-                aria-label={label}
-                type="password"
-                autoComplete={fill}
-                minLength={name === "current" ? undefined : 12}
+        <span className="settings-icon" data-tone="account">
+          <KeyRound size={20} />
+        </span>
+        <div className="password-fields">
+          <strong>Change password</strong>
+          <label>
+            Current password
+            <PasswordInput
+              name="current"
+              aria-label="Current password"
+              autoComplete="current-password"
+              maxLength={1024}
+              required
+              disabled={busy}
+            />
+          </label>
+          <div>
+            <label>
+              New password
+              <PasswordInput
+                aria-label="New password"
+                autoComplete="new-password"
+                minLength={12}
                 maxLength={1024}
                 required
                 disabled={busy}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
               />
-            </span>
-          </label>
-        ))}
-        <div className="settings-row settings-row-action">
-          <button className="primary-button" disabled={busy}>
+            </label>
+            <label>
+              Repeat new password
+              <PasswordInput
+                aria-label="Repeat new password"
+                autoComplete="new-password"
+                maxLength={1024}
+                required
+                disabled={busy}
+                value={repeat}
+                onChange={(e) => setRepeat(e.target.value)}
+              />
+            </label>
+          </div>
+          <PasswordRules password={password} repeat={repeat} />
+          <button
+            className="primary-button"
+            disabled={busy || [...password].length < 12 || password !== repeat}
+          >
             Change password
           </button>
         </div>

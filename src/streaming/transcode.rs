@@ -591,7 +591,7 @@ async fn remux_origin(state: &AppState, path: &Path, seconds: f64) -> Result<f64
             "-read_intervals",
             &format!("{seconds:.6}%+#1"),
             "-show_entries",
-            "packet=dts_time:format=start_time",
+            "packet=pts_time,dts_time:stream=has_b_frames,avg_frame_rate:format=start_time",
             "-of",
             "json",
         ])
@@ -605,15 +605,8 @@ async fn remux_origin(state: &AppState, path: &Path, seconds: f64) -> Result<f64
         anyhow::ensure!(bytes.len() <= 16384, "seek probe output too large");
         anyhow::ensure!(child.wait().await?.success(), "seek probe failed");
         let json: serde_json::Value = serde_json::from_slice(&bytes)?;
-        let dts = json["packets"][0]["dts_time"]
-            .as_str()
-            .and_then(|s| s.parse::<f64>().ok())
+        let origin = first_decode_time(&json)
             .ok_or_else(|| anyhow::anyhow!("seek probe has no decode timestamp"))?;
-        let start = json["format"]["start_time"]
-            .as_str()
-            .and_then(|s| s.parse::<f64>().ok())
-            .unwrap_or(0.0);
-        let origin = dts - start;
         anyhow::ensure!(
             origin.is_finite() && origin <= seconds + 1.0 && origin >= -60.0,
             "invalid seek origin"
@@ -629,9 +622,39 @@ async fn remux_origin(state: &AppState, path: &Path, seconds: f64) -> Result<f64
     })
 }
 
+/// When the first copied packet is decoded, counted from the start of the file.
+/// Matroska leaves that time out after a seek; FFmpeg then takes the display time
+/// minus the frames the decoder holds back, so the same is done here.
+fn first_decode_time(probe: &serde_json::Value) -> Option<f64> {
+    let number = |v: &serde_json::Value| v.as_str()?.parse::<f64>().ok();
+    let packet = &probe["packets"][0];
+    let stream = &probe["streams"][0];
+    let dts = number(&packet["dts_time"]).or_else(|| {
+        let (frames, seconds) = stream["avg_frame_rate"].as_str()?.split_once('/')?;
+        let rate = frames.parse::<f64>().ok()? / seconds.parse::<f64>().ok()?;
+        let held = stream["has_b_frames"].as_f64().unwrap_or(0.0);
+        let delay = if rate.is_normal() { held / rate } else { 0.0 };
+        Some(number(&packet["pts_time"])? - delay)
+    })?;
+    Some(dts - number(&probe["format"]["start_time"]).unwrap_or(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_missing_decode_time_is_worked_out_like_ffmpeg_does() {
+        let mut probe = serde_json::json!({
+            "packets": [{"pts_time": "4.963000"}],
+            "streams": [{"has_b_frames": 2, "avg_frame_rate": "24000/1001"}],
+            "format": {"start_time": "0.000000"}
+        });
+        assert!((first_decode_time(&probe).unwrap() - 4.8796).abs() < 0.001);
+        probe["packets"][0]["dts_time"] = "4.900000".into();
+        assert_eq!(first_decode_time(&probe), Some(4.9));
+        probe["packets"] = serde_json::json!([]);
+        assert_eq!(first_decode_time(&probe), None);
+    }
     #[test]
     fn audio_mapping_uses_audio_ordinal_not_absolute_index() {
         assert!(

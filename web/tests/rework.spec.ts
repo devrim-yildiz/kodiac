@@ -2,6 +2,7 @@ import { parsePgs, unpack } from "../src/player/pgs";
 import { findLines, parseLines, subtitleFile } from "../src/player/lines";
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { choose, select } from "./select";
 import { anyTitle, dailyPick, discoveryRows, passes } from "../src/rows";
 import { wish } from "../src/wish";
 import { nearest } from "../src/spatial";
@@ -70,7 +71,7 @@ test("home preferences persist, collection opens fully, filters and sorting work
   await expect(page.locator(".film-parts > li")).toHaveCount(2);
   await expect(page.locator(".film-series-progress")).toContainText("of 2");
   await page.getByRole("tab", { name: "Movies", exact: true }).click();
-  await page.getByLabel("Sort by", { exact: true }).selectOption("title-desc");
+  await choose(page, "Sort by", "Title: Z–A");
   await expect(page.locator(".title-card").first()).toContainText(
     "Library Film 5199",
   );
@@ -82,9 +83,7 @@ test("home preferences persist, collection opens fully, filters and sorting work
   await expect(page.locator(".title-card")).toHaveCount(1);
   await page.reload();
   await page.getByRole("tab", { name: "Movies", exact: true }).click();
-  await expect(page.getByLabel("Sort by", { exact: true })).toHaveValue(
-    "title-desc",
-  );
+  await expect(select(page, "Sort by")).toHaveText("Title: Z–A");
   await page.request.put("/api/v1/preferences", { data: defaults });
 });
 test("admin creates a regular account whose settings stay private", async ({
@@ -128,7 +127,7 @@ test("admin creates a regular account whose settings stay private", async ({
   expect((await page.request.get("/api/v1/settings/stats")).status()).toBe(403);
   expect(serverRequests).toEqual([]);
   await page.getByRole("button", { name: "Playback", exact: true }).click();
-  await page.getByLabel("Preferred audio language").selectOption("jpn");
+  await choose(page, "Preferred audio language", "Japanese");
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByText("Changes saved.", { exact: true })).toBeVisible();
   expect(
@@ -321,10 +320,10 @@ test("mobile Settings drills into grouped pages and guards unsaved edits", async
   await page
     .getByRole("button", { name: "Open playback", exact: true })
     .click();
-  await page.getByLabel("Preferred audio language").selectOption("fra");
+  await choose(page, "Preferred audio language", "French");
   page.once("dialog", (dialog) => dialog.dismiss());
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page.getByLabel("Preferred audio language")).toHaveValue("fra");
+  await expect(select(page, "Preferred audio language")).toHaveText("French");
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByText("Changes saved.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Settings", exact: true }).click();

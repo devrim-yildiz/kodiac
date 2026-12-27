@@ -464,6 +464,28 @@ pub fn seen(plays: &[Play]) -> HashSet<String> {
         .collect()
 }
 
+/// The title watched last, not counting what was only opened for a moment.
+pub fn latest(plays: &[Play]) -> Option<&str> {
+    plays
+        .iter()
+        .filter(|p| engagement(p) > 0.1)
+        .max_by_key(|p| p.updated_at)
+        .map(|p| p.title.as_str())
+}
+
+/// Parts of a film series that come before a part already seen: nobody goes back to them next.
+pub fn earlier_parts(lib: &Library, seen: &HashSet<String>) -> Vec<String> {
+    let seen: Vec<&Features> = seen.iter().filter_map(|id| lib.get(id)).collect();
+    lib.titles
+        .iter()
+        .filter(|f| {
+            seen.iter()
+                .any(|s| f.year < s.year && f.collections.iter().any(|c| s.collections.contains(c)))
+        })
+        .map(|f| f.id.clone())
+        .collect()
+}
+
 /// Titles with a completed play: ranked lower in `similar`.
 pub fn completed(plays: &[Play]) -> HashSet<String> {
     plays
@@ -643,6 +665,36 @@ mod tests {
         let seed = Seed::of(lib.get("s").unwrap());
         let ids = rank(&lib, &seed, &set(&["s"]), &HashSet::new(), 12);
         assert_eq!(ids.len(), FRANCHISE_CAP);
+    }
+
+    #[test]
+    fn a_seen_part_hides_the_parts_before_it() {
+        let mut titles = vec![
+            raw("one", genres(&["Drama"])),
+            raw("two", genres(&["Drama"])),
+            raw("three", genres(&["Drama"])),
+            raw("other", genres(&["Drama"])),
+        ];
+        for (title, year) in titles.iter_mut().zip([2001, 2003, 2005, 1999]) {
+            title.year = Some(year);
+        }
+        let members = ["one", "two", "three"].map(|m| ("c".to_string(), m.to_string()));
+        let lib = Library::new(titles, &members, &[]);
+        assert_eq!(earlier_parts(&lib, &set(&["two"])), ["one"]);
+    }
+
+    #[test]
+    fn a_title_opened_for_a_moment_is_not_the_latest() {
+        let play = |title: &str, seconds: i64, updated_at: i64| Play {
+            title: title.into(),
+            position_ticks: seconds * 10_000_000,
+            completed: false,
+            updated_at,
+            runtime_seconds: Some(1000.0),
+        };
+        let plays = [play("watched", 500, NOW), play("opened", 10, NOW + 60)];
+        assert_eq!(latest(&plays), Some("watched"));
+        assert_eq!(latest(&plays[1..]), None);
     }
 
     #[test]

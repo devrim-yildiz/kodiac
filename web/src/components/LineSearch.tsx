@@ -1,3 +1,4 @@
+import { Select } from "./Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, Search, X } from "lucide-react";
 import { usePlayer } from "../store";
@@ -90,20 +91,21 @@ export function LineSearch({
           aria-label="Something they say"
         />
         {tracks.length > 1 && (
-          <select
-            aria-label="Language to search in"
-            value={index}
-            onChange={(e) => setIndex(Number(e.target.value))}
-          >
-            {tracks.map((t) => (
-              <option key={t.Index} value={t.Index}>
-                {language(t.Language)}
-                {t.Title && t.Title !== language(t.Language)
-                  ? ` · ${t.Title}`
-                  : ""}
-              </option>
-            ))}
-          </select>
+          <Select
+            label="Language to search in"
+            value={String(index)}
+            options={tracks.map(
+              (t) =>
+                [
+                  String(t.Index),
+                  language(t.Language) +
+                    (t.Title && t.Title !== language(t.Language)
+                      ? ` · ${t.Title}`
+                      : ""),
+                ] as const,
+            )}
+            onChange={(value) => setIndex(Number(value))}
+          />
         )}
         <button
           className="icon-button"

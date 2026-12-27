@@ -26,7 +26,7 @@ async fn simultaneous_starts_serialize_migrations() {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
         pool.close().await;
     }
 }

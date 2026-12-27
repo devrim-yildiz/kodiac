@@ -9,7 +9,7 @@
   animation: playback-menu-in 200ms var(--ease) both;
 }
 .playback-menu .menu-item {
-  min-height: 56px;
+  min-height: 46px;
   padding: 0 12px;
   gap: 14px;
   border-radius: 10px;
@@ -68,6 +68,52 @@
 .playback-menu .sheet-switch.is-on::after {
   transform: translateX(16px);
   background: #08080a;
+}
+.playback-menu .sheet-row {
+  min-height: 54px;
+}
+/* Long lists scroll by themselves; the rows around them stay in place. */
+.playback-menu .menu-scroll {
+  max-height: min(300px, 42dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff3d #0000;
+}
+.playback-menu .menu-language small {
+  margin-left: auto;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.playback-menu .menu-language > svg:last-child {
+  margin-left: 0;
+  color: var(--secondary);
+  transition: rotate 180ms var(--ease);
+}
+.playback-menu .menu-language[aria-expanded="true"] {
+  font-weight: 650;
+}
+.playback-menu .menu-language[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+.playback-menu .menu-item.is-version {
+  min-height: 42px;
+  margin-left: 12px;
+  padding-left: 14px;
+  border-left: 2px solid #ffffff1f;
+  border-radius: 0 10px 10px 0;
+  color: #d5d5dc;
+  font-size: 14px;
+}
+.playback-menu .menu-item[aria-checked="true"] {
+  background: #ffffff12;
+  color: var(--text);
+}
+.playback-menu .menu-item[data-highlighted] {
+  background: #ffffff1f;
+}
+.playback-menu .sheet-advanced > svg {
+  margin-left: auto;
 }
 .playback-menu .sheet-advanced {
   color: var(--secondary);

@@ -1,3 +1,4 @@
+import { Select } from "../components/Select";
 import { useEffect, useState } from "react";
 import { api, message } from "../api";
 import { episodeCode, idPath } from "../types";
@@ -121,18 +122,13 @@ export function AutopilotSettings() {
             </span>
           </span>
           <span className="settings-row-control">
-            <select
-              aria-label="Subtitle behaviour"
+            <Select
+              label="Subtitle behaviour"
               disabled={!rules}
               value={mode}
-              onChange={(e) => save({ subtitle_mode: e.target.value })}
-            >
-              {modes.map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
+              options={modes.map(([id, label]) => [id, label] as const)}
+              onChange={(value) => save({ subtitle_mode: value })}
+            />
           </span>
         </label>
         <label className="settings-row">

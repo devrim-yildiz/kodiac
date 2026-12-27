@@ -82,6 +82,14 @@ export function Quality({ source }: { source?: Source | null }) {
     </>
   );
 }
+/** 4K, HDR and Dolby marks the catalogue already knows, without asking for the file. */
+export function Marks({ item }: { item: Title }) {
+  return item.quality?.map((name) => (
+    <span key={name} className="quality-badge">
+      {name}
+    </span>
+  ));
+}
 export function useSource(id?: string) {
   const [source, setSource] = useState<Source | null>(null);
   useEffect(() => {
@@ -119,7 +127,11 @@ export function Meta({
           {item.rating.toFixed(1)}
         </span>
       )}
-      <Quality source={source} />
+      {item.quality?.length ? (
+        <Marks item={item} />
+      ) : (
+        <Quality source={source} />
+      )}
     </div>
   );
 }
@@ -140,9 +152,9 @@ export function Genres({ item }: { item: Title }) {
   );
 }
 /** Full-width artwork asks for the high-resolution file, on phones for one that fits them. */
-export const hiRes = (url?: string | null) =>
+export const hiRes = (url?: string | null, width = innerWidth) =>
   url &&
-  `${url}${url.includes("?") ? "&" : "?"}size=${innerWidth < 768 ? "medium" : "large"}`;
+  `${url}${url.includes("?") ? "&" : "?"}size=${width < 768 ? "medium" : "large"}`;
 
 /** Cards show a small copy: a home page of posters weighs a tenth. */
 export const card = (url?: string | null) =>
@@ -189,11 +201,7 @@ export function TitleCard({
         )}
         {!compact && item.quality?.length ? (
           <div className="poster-quality">
-            {item.quality.slice(0, 2).map((q) => (
-              <span key={q} className="quality-badge">
-                {q}
-              </span>
-            ))}
+            <Marks item={{ ...item, quality: item.quality.slice(0, 2) }} />
           </div>
         ) : null}
         {!compact && item.genres?.length ? (
@@ -210,11 +218,17 @@ export function TitleCard({
             <span className="sr-only">Watched</span>
           </span>
         )}
-        {item.kind === "show" && (
-          <span className="poster-type">
-            <Tv size={13} /> SERIES
-          </span>
-        )}
+        <span className="poster-type">
+          {item.kind === "show" ? (
+            <>
+              <Tv size={13} /> SERIES
+            </>
+          ) : (
+            <>
+              <Film size={13} /> FILM
+            </>
+          )}
+        </span>
       </div>
       <h3>{item.title}</h3>
       <p>
@@ -279,7 +293,7 @@ export function ScrollRow({
             aria-label={`Scroll ${title} left`}
             onClick={() => move(-1)}
           >
-            <ChevronLeft size={30} />
+            <ChevronLeft size={24} />
           </button>
         )}
         {edges.right && (
@@ -288,7 +302,7 @@ export function ScrollRow({
             aria-label={`Scroll ${title} right`}
             onClick={() => move(1)}
           >
-            <ChevronRight size={30} />
+            <ChevronRight size={24} />
           </button>
         )}
       </div>

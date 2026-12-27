@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Dices, Info, Play, X } from "lucide-react";
 import { ApiError, api } from "../api";
@@ -15,33 +15,67 @@ const KINDS = [
   ["anime", "Anime"],
 ];
 /** Posters that rush past before the wheel stops. */
-const RUSH = 30;
+const RUSH = 46;
+const SPIN_MS = 4800;
+/** One turn that has landed: opening a title and coming back shows the same one again. */
+export interface Turn {
+  kind: string;
+  strip?: Title[];
+}
+/** Which poster is in the middle at `p` of the way: a swing back, a rush, a little too far. */
+function swing(p: number, stop: number) {
+  const back = 0.9;
+  const beyond = 0.42;
+  const soft = (x: number) => x * x * (3 - 2 * x);
+  if (p < 0.1) return -back * soft(p / 0.1);
+  if (p < 0.88) {
+    const q = 1 - (p - 0.1) / 0.78;
+    return -back + (stop + back + beyond) * (1 - q ** 3.4);
+  }
+  return stop + beyond * (1 - soft((p - 0.88) / 0.12));
+}
+/** Posters turn towards the middle and grow there, like cards on a drum. */
+function place(track: HTMLElement, at: number) {
+  track.style.setProperty("--at", String(at));
+  [...track.children].forEach((node, n) => {
+    const d = Math.max(-3, Math.min(3, n - at));
+    (node as HTMLElement).style.transform =
+      `perspective(900px) rotateY(${d * -13}deg) scale(${1.06 - Math.abs(d) * 0.09})`;
+  });
+}
 const poster = (t: Title) => card(t.poster_url)!;
 /** Cannot decide? A wheel of posters stops at something unwatched that suits this profile. */
 export default function Roulette({
-  kind: first,
+  turn,
   titles,
+  onLanded,
   onOpen,
   onPlay,
   onClose,
 }: {
-  kind: string;
+  turn: Turn;
   titles: Title[];
+  onLanded: (turn: Turn) => void;
   onOpen: (item: Title) => void;
   onPlay: (item: Title) => void;
   onClose: () => void;
 }) {
   const profileId = useSession((s) => s.profileId);
-  const [kind, setKind] = useState(first);
+  const [kind, setKind] = useState(turn.kind);
   const [round, setRound] = useState(0);
-  const [strip, setStrip] = useState<Title[]>([]);
-  const [landed, setLanded] = useState(false);
+  const [kept] = useState(turn.strip);
+  const [strip, setStrip] = useState<Title[]>(kept || []);
+  const [landed, setLanded] = useState(Boolean(kept));
+  const track = useRef<HTMLDivElement>(null);
+  const grab = useRef<number | null>(null);
+  const spin = () => setRound((n) => n + 1);
   const [error, setError] = useState("");
   // The library keeps loading behind the wheel and must not turn it again.
   const all = useRef(titles);
   all.current = titles;
   const again = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    if (kept && round === 0) return;
     const a = new AbortController();
     setLanded(false);
     setError("");
@@ -66,11 +100,6 @@ export default function Roulette({
               )
             : [];
         setStrip([...fill(RUSH, 0), winner, ...fill(5, RUSH)]);
-        if (
-          !others.length ||
-          matchMedia("(prefers-reduced-motion: reduce)").matches
-        )
-          setLanded(true);
       })
       .catch((e) => {
         if (a.signal.aborted) return;
@@ -85,6 +114,35 @@ export default function Roulette({
   }, [kind, round, profileId]);
   const stop = strip.length > 1 ? RUSH : 0;
   const winner = strip[stop];
+  useLayoutEffect(() => {
+    const node = track.current;
+    if (!node) return;
+    if (
+      landed ||
+      !stop ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      place(node, stop);
+      setLanded(true);
+      return;
+    }
+    place(node, 0);
+    const start = performance.now();
+    let last = 0;
+    let frame = requestAnimationFrame(function step(now) {
+      const p = Math.max(0, Math.min(1, (now - start) / SPIN_MS));
+      const at = swing(p, stop);
+      node.classList.toggle("is-fast", Math.abs(at - last) > 0.22);
+      last = at;
+      place(node, at);
+      if (p < 1) frame = requestAnimationFrame(step);
+      else setLanded(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [strip]);
+  useEffect(() => {
+    if (landed && strip.length) onLanded({ kind, strip });
+  }, [landed, strip]);
   return (
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
@@ -112,19 +170,37 @@ export default function Roulette({
               <button
                 key={value}
                 aria-pressed={kind === value}
-                onClick={() => setKind(value)}
+                onClick={() => {
+                  setKind(value);
+                  spin();
+                }}
               >
                 {label}
               </button>
             ))}
           </div>
-          <div className="roulette-wheel" data-landed={landed || undefined}>
+          <div
+            className="roulette-wheel"
+            data-landed={landed || undefined}
+            onPointerDown={(e) => {
+              grab.current = landed ? e.clientX : null;
+            }}
+            onPointerUp={(e) => {
+              // A push with the hand turns the wheel, too.
+              if (
+                grab.current !== null &&
+                Math.abs(e.clientX - grab.current) > 40
+              )
+                spin();
+              grab.current = null;
+            }}
+          >
             {strip.length > 0 && (
               <div
-                key={`${winner?.id}:${round}`}
-                style={{ "--stop": stop } as React.CSSProperties}
-                onAnimationEnd={(e) => {
-                  if (e.target === e.currentTarget) setLanded(true);
+                ref={(node) => {
+                  track.current = node;
+                  // The dialog mounts after the effect above when a turn comes back.
+                  if (node && landed) place(node, stop);
                 }}
               >
                 {strip.map((t, n) => (
@@ -174,11 +250,7 @@ export default function Roulette({
                 </button>
               </>
             )}
-            <button
-              ref={again}
-              className="glass-button"
-              onClick={() => setRound((n) => n + 1)}
-            >
+            <button ref={again} className="glass-button" onClick={spin}>
               <Dices size={18} /> Spin again
             </button>
           </div>

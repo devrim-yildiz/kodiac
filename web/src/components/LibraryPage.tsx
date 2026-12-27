@@ -1,3 +1,4 @@
+import { Select } from "./Select";
 import { Lettering } from "./Lettering";
 import { useMemo, useRef } from "react";
 import {
@@ -17,7 +18,7 @@ import { ListButton } from "./TitleActions";
 import { VirtualLibrary } from "./Library";
 import { OpticalArtwork } from "../aether/OpticalArtwork";
 
-const SORTS = [
+const SORTS: [string, string][] = [
   ["title", "Title: A–Z"],
   ["title-desc", "Title: Z–A"],
   ["year", "Year: newest first"],
@@ -185,50 +186,38 @@ export function LibraryPage({
               </button>
             )}
           </label>
-          <select
+          <Select
             className="sort-select"
-            aria-label="Sort by"
+            label="Sort by"
             value={sort}
-            onChange={(e) => onSort(e.target.value)}
-          >
-            {SORTS.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
+            options={SORTS}
+            onChange={onSort}
+          />
           {decades.length > 1 && (
-            <select
+            <Select
               className="sort-select"
-              aria-label="Decade"
-              value={narrow.decade}
-              onChange={(e) => onNarrow({ ...narrow, decade: e.target.value })}
-            >
-              <option value="">Any year</option>
-              {decades.map((n) => (
-                <option key={n} value={n}>
-                  {n}s
-                </option>
-              ))}
-            </select>
+              label="Decade"
+              value={String(narrow.decade)}
+              options={[
+                ["", "Any year"],
+                ...decades.map((n) => [String(n), `${n}s`] as const),
+              ]}
+              onChange={(decade) => onNarrow({ ...narrow, decade })}
+            />
           )}
           {items.some((t) => t.kind === "movie") && (
-            <select
+            <Select
               className="sort-select"
-              aria-label="Length"
+              label="Length"
               value={narrow.length}
-              onChange={(e) =>
-                onNarrow({
-                  ...narrow,
-                  length: e.target.value as Narrow["length"],
-                })
-              }
-            >
-              <option value="">Any length</option>
-              <option value="short">Under 1½ hours</option>
-              <option value="medium">1½ to 2 hours</option>
-              <option value="long">Over 2 hours</option>
-            </select>
+              options={[
+                ["", "Any length"],
+                ["short", "Under 1½ hours"],
+                ["medium", "1½ to 2 hours"],
+                ["long", "Over 2 hours"],
+              ]}
+              onChange={(length) => onNarrow({ ...narrow, length })}
+            />
           )}
           <button
             className="surprise-button filter-toggle"

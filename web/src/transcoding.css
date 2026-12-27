@@ -17,14 +17,14 @@
 .transcoding-settings > label {
   flex-wrap: wrap;
 }
-.transcoding-settings > label > select {
+.transcoding-settings > label > .select {
   flex: 0 1 320px;
 }
 .transcoding-settings > label > .field-hint {
   flex-basis: 100%;
 }
 @media (max-width: 640px) {
-  .transcoding-settings > label > select,
+  .transcoding-settings > label > .select,
   .transcoding-settings > label > .field-hint {
     flex: none;
   }

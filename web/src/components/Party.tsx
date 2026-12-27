@@ -10,10 +10,11 @@ export function PartyButton() {
   return (
     <button
       className={`icon-button party-button ${code ? "is-live" : ""}`}
+      data-tip="Watch together"
+      data-tip-side="below left"
       aria-label={
         code ? `Watching together: ${names.length} here` : "Watch together"
       }
-      title="Watch together"
       onClick={async () => {
         if (document.fullscreenElement)
           await document.exitFullscreen().catch(() => {});

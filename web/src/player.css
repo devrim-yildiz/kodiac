@@ -435,80 +435,160 @@
   color: var(--secondary);
 }
 
+/* Mini player: the running picture with its name below, buttons on the picture. */
 .player.is-docked {
   position: fixed;
   right: 24px;
   bottom: 24px;
-  width: 360px;
-  height: 80px;
-  background: #1f1f23;
-  box-shadow: 0 12px 36px #0007;
   z-index: 60;
-  border-radius: 12px;
-  overflow: hidden;
+  width: 348px;
+  border-radius: 16px;
+  background: #1b1b20;
+  box-shadow:
+    0 0 0 1px #ffffff17,
+    0 24px 60px #000b;
+  animation: mini-in 320ms var(--ease);
+}
+@keyframes mini-in {
+  from {
+    opacity: 0;
+    translate: 0 24px;
+    scale: 0.94;
+  }
 }
 .is-docked .video-stage {
-  width: 128px;
-  right: auto;
+  position: relative;
+  inset: auto;
+  aspect-ratio: 16/9;
+  border-radius: 16px 16px 0 0;
+  background: #000;
+}
+.is-docked .video-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#000a, #0000 45%, #0006);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease-out;
 }
 .is-docked .player-panel {
   position: static;
-  height: 100%;
-  padding: 0 10px 0 140px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  display: block;
+  padding: 0;
   background: none;
-}
-.is-docked .control-row,
-.is-docked .control-start,
-.is-docked .transport,
-.is-docked .player-actions {
-  display: contents;
 }
 .now-playing {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
   min-width: 0;
-  flex: 1;
+  padding: 14px 16px 15px;
 }
-.now-playing strong {
+.now-playing strong,
+.now-playing > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+}
+.now-playing strong {
+  font-size: 15px;
+  font-weight: 650;
 }
 .now-playing > span {
   color: var(--secondary);
-  font-size: 12px;
+  font-size: 13px;
 }
 .is-docked .scrubber {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: calc(348px * 9 / 16 - 7px) 0 auto;
+  z-index: 2;
 }
-.is-docked .scrubber .slider,
-.is-docked .scrubber .slider:hover {
+.is-docked .scrubber .slider {
+  height: 14px;
+}
+.is-docked .slider-track {
   height: 3px;
+  border-radius: 0;
 }
-.is-docked .slider-track,
 .is-docked .scrubber .slider:hover .slider-track {
-  height: 3px;
+  height: 6px;
 }
-.is-docked .slider-thumb,
+.is-docked .slider-range {
+  border-radius: 0;
+  background: var(--accent);
+}
+.is-docked .control-row,
+.is-docked .control-start,
+.is-docked .player-actions {
+  display: contents;
+}
 .is-docked .scrub-bubble,
 .is-docked .chapter-tick,
 .is-docked .time,
 .is-docked .volume-control,
-.is-docked .transport .skip,
 .is-docked .player-actions > button:not(.expand-button):not(.close-player) {
   display: none;
 }
+.is-docked .transport {
+  position: absolute;
+  top: calc(348px * 9 / 32);
+  left: 50%;
+  z-index: 2;
+  translate: -50% -50%;
+  gap: 14px;
+}
 .is-docked .play-toggle {
-  width: 44px;
-  height: 44px;
+  width: 58px;
+  height: 58px;
+  background: #f4f4f6;
+  color: #101014;
+}
+.is-docked .transport .skip {
+  background: #000000a6;
+  border-radius: 50%;
+}
+.is-docked .player-actions > .expand-button,
+.is-docked .player-actions > .close-player {
+  position: absolute;
+  top: 10px;
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #000000a6;
+}
+.is-docked .player-actions > .expand-button {
+  left: 10px;
+}
+.is-docked .player-actions > .close-player {
+  right: 10px;
+}
+.is-docked .player-actions > button:hover,
+.is-docked .transport .skip:hover {
+  background: #3c3c44;
+}
+.is-docked .play-toggle:hover {
+  background: #fff;
+}
+.is-docked .expand-button[data-tip]::after {
+  right: auto;
+  left: 0;
+}
+/* The buttons come with the pointer; touch screens and the keyboard always have them. */
+@media (hover: hover) {
+  .is-docked .transport,
+  .is-docked .player-actions > button {
+    opacity: 0;
+    transition:
+      opacity 180ms ease-out,
+      background 140ms ease-out;
+  }
+  .is-docked:is(:hover, :focus-within)
+    :is(.transport, .player-actions > button),
+  .is-docked:is(:hover, :focus-within) .video-stage::after {
+    opacity: 1;
+  }
 }
 .is-docked .player-error {
   position: fixed;
@@ -579,24 +659,77 @@
     width: min(300px, calc(100vw - 24px));
   }
   .player.is-docked {
-    left: 12px;
-    right: 12px;
-    bottom: calc(72px + env(safe-area-inset-bottom));
+    left: 8px;
+    right: 8px;
+    bottom: calc(66px + env(safe-area-inset-bottom));
     width: auto;
-    height: 76px;
+    height: 68px;
+    border-radius: 14px;
+  }
+  .player.is-docked.is-active {
+    display: flex;
   }
   .is-docked .video-stage {
+    flex: none;
     width: 96px;
+    height: 100%;
+    aspect-ratio: auto;
+    border-radius: 14px 0 0 14px;
+  }
+  .player.is-docked video {
+    object-fit: cover;
   }
   .is-docked .player-panel {
-    padding: 0 8px 0 108px;
+    display: flex;
+    flex: 1;
+    align-items: center;
     gap: 2px;
+    min-width: 0;
+    padding-right: 6px;
+  }
+  .now-playing {
+    flex: 1;
+    padding: 0 8px 0 14px;
   }
   .now-playing strong {
-    font-size: 13px;
+    font-size: 14px;
   }
   .now-playing > span {
+    font-size: 12px;
+  }
+  .is-docked .scrubber {
+    inset: auto 14px 0;
+    pointer-events: none;
+  }
+  .is-docked .scrubber .slider {
+    height: 3px;
+  }
+  .is-docked .slider-track,
+  .is-docked .slider-range {
+    border-radius: 3px;
+  }
+  .is-docked .transport {
+    position: static;
+    translate: none;
+    opacity: 1;
+  }
+  .is-docked .transport .skip {
     display: none;
+  }
+  .is-docked .play-toggle,
+  .is-docked .play-toggle:hover {
+    width: 44px;
+    height: 44px;
+    background: none;
+    color: var(--text);
+  }
+  .is-docked .player-actions > .expand-button,
+  .is-docked .player-actions > .close-player {
+    position: static;
+    width: 40px;
+    height: 44px;
+    background: none;
+    opacity: 1;
   }
   .has-player {
     padding-bottom: 90px;
@@ -604,6 +737,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .player.is-docked {
+    animation: none;
+  }
   .seek-flash {
     display: none;
   }

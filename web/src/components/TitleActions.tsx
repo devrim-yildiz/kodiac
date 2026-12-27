@@ -37,7 +37,7 @@ export function ListButton({
           ? `Remove ${item.title} from My List`
           : `Add ${item.title} to My List`
       }
-      title={listed ? "On My List" : "Add to My List"}
+      data-tip={listed ? "On My List" : "Add to My List"}
       onClick={() => void change(item, { listed: !listed }).catch(failed)}
     >
       <span key={String(listed)} className="pop-icon">
@@ -64,7 +64,7 @@ export function Reactions({ item }: { item: Title }) {
           className="round-button"
           aria-pressed={reaction === value}
           aria-label={text}
-          title={text}
+          data-tip={reaction === value ? `${text} (undo)` : text}
           onClick={() =>
             void change(item, {
               reaction: reaction === value ? 0 : value,
@@ -90,7 +90,7 @@ export function WatchedButton({ item }: { item: Title }) {
     <button
       className="round-button"
       aria-label={text}
-      title={text}
+      data-tip={text}
       aria-pressed={watched}
       onClick={() => void mark(item, !watched).catch(failed)}
     >
@@ -100,15 +100,25 @@ export function WatchedButton({ item }: { item: Title }) {
     </button>
   );
 }
+/** What a chosen reaction does, in words. */
+const effects: Record<number, string> = {
+  [-1]: "Got it: less like this in your suggestions",
+  1: "Noted: more like this in your suggestions",
+  2: "A favourite: it shapes your suggestions most",
+};
 /** My List, reactions and watched state for a detail page. */
 export function TitleActions({ item }: { item: Title }) {
   const load = useTitles((s) => s.load);
+  const { reaction } = useTitleState(item);
   useEffect(() => load(item), [item.id, load]);
   return (
     <div className="title-actions">
       <ListButton item={item} />
       <Reactions item={item} />
       <WatchedButton item={item} />
+      <p className="reaction-note" role="status">
+        {effects[reaction]}
+      </p>
     </div>
   );
 }

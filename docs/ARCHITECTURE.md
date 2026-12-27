@@ -75,6 +75,7 @@ Fresh Unix database files are created with mode 0600; existing modes are preserv
 | `collections` and join tables | Movie/show groupings |
 | `tmdb_jobs`, `frame_jobs` | Durable metadata and fallback-artwork jobs |
 | `subtitle_track_roles`, `subtitle_analysis` | Classified role and cue statistics per subtitle stream |
+| `wishes` | Titles from TMDB that accounts asked for; shared by the server |
 | `playback_rules` | Per-profile audio, subtitle and night-mode rules at global, genre and series scope |
 | `artwork_palettes` | ThumbHash and contrast-checked palette per artwork file |
 | `media_container_status` | Read-only container diagnosis per source file |

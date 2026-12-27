@@ -902,6 +902,22 @@ export function Player() {
     experience?.chapters.find(
       (c) => t >= Number(c.start_time) && t < Number(c.end_time),
     )?.tags?.title;
+  const segmentAt = (t: number) => {
+    const s = segments.find((s) => t >= s.start_seconds && t < s.end_seconds);
+    return s && segmentNames[s.kind];
+  };
+  // Names above the seek bar; parts that lie close together share one.
+  const marks: { at: number; name: string }[] = [];
+  if (expanded && duration > 0)
+    for (const s of [...segments].sort(
+      (a, b) => a.start_seconds - b.start_seconds,
+    )) {
+      const at = Math.min(0.95, s.start_seconds / duration);
+      const last = marks.at(-1);
+      if (last && at - last.at < 0.08)
+        last.name += ` · ${segmentNames[s.kind]}`;
+      else marks.push({ at, name: segmentNames[s.kind] });
+    }
   const shown = scrubbing ?? position;
   const bubbleAt = scrubbing ?? hover;
   const seekFrame = useSeekFrame(item, expanded ? bubbleAt : null);
@@ -1255,6 +1271,8 @@ export function Player() {
                 className="icon-button"
                 onClick={() => void dock()}
                 aria-label="Browse while playing"
+                data-tip="Keep browsing"
+                data-tip-side="below right"
               >
                 <ChevronLeft size={24} />
               </button>
@@ -1267,6 +1285,8 @@ export function Player() {
                 className="icon-button"
                 onClick={() => void dock()}
                 aria-label="Dock player"
+                data-tip="Small player"
+                data-tip-side="below left"
               >
                 <Minimize2 size={22} />
               </button>
@@ -1304,8 +1324,18 @@ export function Player() {
           <div className="player-panel">
             {!expanded && (
               <div className="now-playing">
-                <strong>{item.title}</strong>
-                <span>{item.show_title || item.year}</span>
+                <strong>{item.show_title || item.title}</strong>
+                <span>
+                  {[
+                    item.show_title
+                      ? item.title
+                      : item.year && String(item.year),
+                    duration > 0 &&
+                      `${Math.max(1, Math.round((duration - position) / 60))} min left`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
               </div>
             )}
             <div
@@ -1349,6 +1379,7 @@ export function Player() {
                       <span
                         key={s.kind}
                         className="segment-mark"
+                        data-kind={s.kind}
                         style={{
                           left: `${(s.start_seconds / duration) * 100}%`,
                           width: `${((s.end_seconds - s.start_seconds) / duration) * 100}%`,
@@ -1372,6 +1403,16 @@ export function Player() {
                   aria-valuetext={`${formatTime(shown)} of ${formatTime(duration)}`}
                 />
               </Slider.Root>
+              {marks.map((mark) => (
+                <span
+                  key={mark.at}
+                  className="segment-label"
+                  aria-hidden="true"
+                  style={{ left: `${mark.at * 100}%` }}
+                >
+                  {mark.name}
+                </span>
+              ))}
               {bubbleAt !== null && duration > 0 && (
                 <div
                   className={`scrub-bubble ${seekFrame ? "has-frame" : ""}`}
@@ -1381,7 +1422,9 @@ export function Player() {
                 >
                   {seekFrame && <img src={seekFrame} alt="" />}
                   <span>{formatTime(bubbleAt)}</span>
-                  {chapterAt(bubbleAt) && <small>{chapterAt(bubbleAt)}</small>}
+                  {(segmentAt(bubbleAt) || chapterAt(bubbleAt)) && (
+                    <small>{segmentAt(bubbleAt) || chapterAt(bubbleAt)}</small>
+                  )}
                 </div>
               )}
             </div>
@@ -1395,6 +1438,8 @@ export function Player() {
                       reveal();
                     }}
                     aria-label="Back 10 seconds"
+                    data-tip="Back 10 seconds"
+                    data-tip-side="right"
                   >
                     <Skip direction="back" />
                   </button>
@@ -1405,6 +1450,7 @@ export function Player() {
                       reveal();
                     }}
                     aria-label={playing ? "Pause" : "Play"}
+                    data-tip={playing ? "Pause" : "Play"}
                   >
                     {playing ? (
                       <Pause size={28} fill="currentColor" />
@@ -1419,6 +1465,7 @@ export function Player() {
                       reveal();
                     }}
                     aria-label="Forward 10 seconds"
+                    data-tip="Forward 10 seconds"
                   >
                     <Skip direction="forward" />
                   </button>
@@ -1428,6 +1475,7 @@ export function Player() {
                     className="icon-button"
                     onClick={() => patch({ muted: !muted })}
                     aria-label={muted ? "Unmute" : "Mute"}
+                    data-tip={muted ? "Unmute" : "Mute"}
                   >
                     {muted || volume === 0 ? (
                       <VolumeX size={21} />
@@ -1475,6 +1523,7 @@ export function Player() {
                   <button
                     className="icon-button next-button"
                     aria-label="Next episode"
+                    data-tip="Next episode"
                     onClick={playNext}
                   >
                     <SkipForward size={22} />
@@ -1517,6 +1566,7 @@ export function Player() {
                   <button
                     className="icon-button pip-button"
                     aria-label="Picture in picture"
+                    data-tip="Picture in picture"
                     onClick={() => {
                       const v = video.current;
                       if (v)
@@ -1544,6 +1594,14 @@ export function Player() {
                         : "Enter fullscreen"
                       : "Expand player"
                   }
+                  data-tip={
+                    expanded
+                      ? fullscreen
+                        ? "Leave fullscreen"
+                        : "Fullscreen"
+                      : "Open player"
+                  }
+                  data-tip-side="left"
                   onClick={() =>
                     expanded
                       ? void fullscreenToggle()
@@ -1559,6 +1617,8 @@ export function Player() {
                 <button
                   className="icon-button close-player"
                   aria-label="Close player"
+                  data-tip="Close"
+                  data-tip-side="left"
                   onClick={() => void close()}
                 >
                   <X size={22} />
@@ -1582,6 +1642,7 @@ export function Player() {
     </section>
   );
 }
+const segmentNames = { intro: "Intro", recap: "Recap", credits: "Credits" };
 function Skip({ direction }: { direction: "back" | "forward" }) {
   return (
     <span className="skip-icon">

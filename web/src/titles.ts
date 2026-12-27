@@ -33,8 +33,10 @@ interface Store {
   /** Titles with their own lettering as a picture. */
   logos: Set<string>;
   loadLogos: () => void;
-  /** Replace everything known about the list, for example after a profile change. */
+  /** Take over the list as the server has it. */
   seed: (listed: Title[]) => void;
+  /** Another profile has its own list and opinions. */
+  forget: () => void;
   load: (item: Title) => void;
   change: (
     item: Title,
@@ -66,11 +68,19 @@ export const useTitles = create<Store>((set, get) => {
         .catch(() => {});
     },
     seed: (listed) =>
-      set({
-        states: Object.fromEntries(
-          listed.map((t) => [t.id, { ...blank, listed: true }]),
-        ),
+      set(({ states }) => {
+        // Reactions and watched marks already on screen stay: only the list is news.
+        const next = Object.fromEntries(
+          Object.entries(states).map(([id, s]) => [
+            id,
+            { ...s, listed: false },
+          ]),
+        );
+        for (const { id } of listed)
+          next[id] = { ...(next[id] || blank), listed: true };
+        return { states: next };
       }),
+    forget: () => set({ states: {}, finished: new Set() }),
     load: (item) => {
       const id = titleId(item);
       api<TitleState>(path(id, "state"))
@@ -90,7 +100,8 @@ export const useTitles = create<Store>((set, get) => {
             body: JSON.stringify(values),
           }),
         );
-        changed();
+        // An opinion counts from the next visit on: no shelf moves under the pointer.
+        if (values.listed !== undefined) changed();
       } catch (error) {
         put(id, before);
         throw error;
