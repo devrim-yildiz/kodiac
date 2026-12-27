@@ -161,7 +161,7 @@ pub fn parse_anime_path(path: &std::path::Path) -> Scene {
     scene
 }
 /// Deterministic filename hints; punctuation is not inferred.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     /// Display title from local metadata, enrichment or filename hints.
     pub title: String,

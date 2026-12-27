@@ -16,6 +16,7 @@
 //! so the browser can set its SourceBuffer timestamp offset. Hardware Safari playback
 //! still requires device testing; a successful mux does not establish compatibility.
 
+use super::hardware::Backend;
 use crate::{
     AppState,
     error::{AppError, Result},
@@ -24,7 +25,11 @@ use axum::{body::Body, response::Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use std::{io, path::Path, process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command, sync::mpsc};
+use tokio::{
+    io::AsyncReadExt,
+    process::{Child, ChildStdout, Command},
+    sync::{OwnedSemaphorePermit, mpsc},
+};
 use tokio_stream::wrappers::ReceiverStream;
 
 /// A bounded channel provides pipe backpressure. The supervisor owns/reaps the child,
@@ -88,10 +93,13 @@ pub async fn serve_selected(
         audio_index,
         Shape::Video,
         None,
+        None,
+        None,
     )
     .await
 }
-/// Like [`serve_selected`], with an optional audio filter chain (night mode).
+/// Like [`serve_selected`], with an optional audio filter chain (night mode) and a client
+/// height request that can only lower the server limit.
 ///
 /// A filter forces AAC encoding of the audio; in remux mode the video stays `-c:v copy`.
 pub async fn serve_processed(
@@ -101,6 +109,7 @@ pub async fn serve_processed(
     start_seconds: f64,
     audio_index: Option<usize>,
     audio_filter: Option<String>,
+    max_height: Option<u32>,
 ) -> Result<Response> {
     serve_output(
         state,
@@ -110,6 +119,30 @@ pub async fn serve_processed(
         audio_index,
         Shape::Video,
         audio_filter,
+        max_height,
+        None,
+    )
+    .await
+}
+/// Encode a short scene for a preview; the caller owns the budget.
+pub async fn serve_clip(
+    state: &AppState,
+    path: &Path,
+    start_seconds: f64,
+    seconds: f64,
+    max_height: u32,
+    permit: OwnedSemaphorePermit,
+) -> Result<Response> {
+    serve_output(
+        state,
+        path,
+        true,
+        start_seconds,
+        None,
+        Shape::Video,
+        None,
+        Some(max_height),
+        Some((seconds, permit)),
     )
     .await
 }
@@ -134,6 +167,8 @@ pub async fn serve_audio(
         Some(audio_index),
         Shape::AudioOnly,
         audio_filter,
+        None,
+        None,
     )
     .await
 }
@@ -150,8 +185,8 @@ pub fn audio_encode_args(audio_filter: Option<&str>) -> Vec<String> {
 enum Shape {
     /// Fragmented MP4 with video and one audio stream.
     Video,
-    /// One six-second MPEG-TS segment.
-    Segment,
+    /// Endless MPEG-TS with a keyframe every [`super::hls::SEGMENT_SECONDS`].
+    Transport,
     /// Fragmented MP4 with one audio stream only.
     AudioOnly,
 }
@@ -161,23 +196,97 @@ impl<T> Drop for AbortOnDrop<T> {
         self.0.abort();
     }
 }
-/// Encode one six-second H.264/AAC MPEG-TS segment starting at the requested time.
-pub async fn serve_segment(
+/// Start one H.264/AAC MPEG-TS encode that runs until the end of the file.
+///
+/// Returns the supervised child, its output pipe and the bytes read during startup.
+pub(super) async fn start_transport(
     state: &AppState,
     path: &Path,
     start_seconds: f64,
     audio_index: Option<usize>,
-) -> Result<Response> {
-    serve_output(
-        state,
+    audio_filter: Option<String>,
+    max_height: Option<u32>,
+) -> Result<(Child, ChildStdout, Vec<u8>)> {
+    let state = crate::api::v1::settings::effective(state).await?;
+    let (child, stdout, initial, _) = launch(
+        &state,
         path,
         true,
         start_seconds,
         audio_index,
-        Shape::Segment,
+        Shape::Transport,
+        audio_filter.as_deref(),
+        max_height,
         None,
     )
-    .await
+    .await?;
+    Ok((child, stdout, initial))
+}
+/// One combination of encoder, frame location and tone mapping to try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Attempt {
+    backend: Backend,
+    gpu_frames: bool,
+    tone_map: Option<&'static str>,
+}
+/// Best quality and speed first; the plain variant of each backend stays as fallback.
+fn attempts(backends: Vec<Backend>, tone_maps: &[&'static str]) -> Vec<Attempt> {
+    let mut list = Vec::new();
+    for backend in backends {
+        let frames: &[bool] = if backend == Backend::Nvenc {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &gpu_frames in frames {
+            for tone_map in tone_maps.iter().copied().map(Some) {
+                list.push(Attempt {
+                    backend,
+                    gpu_frames,
+                    tone_map,
+                });
+            }
+            list.push(Attempt {
+                backend,
+                gpu_frames,
+                tone_map: None,
+            });
+        }
+        // A wrong picture beats no picture, but only after every tone mapped variant failed.
+        let from = list.iter().position(|a| a.backend == backend).unwrap_or(0);
+        list[from..].sort_by_key(|a| !tone_maps.is_empty() && a.tone_map.is_none());
+    }
+    list
+}
+async fn is_hevc(state: &AppState, path: &Path) -> bool {
+    sqlx::query_scalar::<_, Option<String>>("SELECT video_codec FROM media_items WHERE path=?")
+        .bind(path.to_string_lossy())
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .is_some_and(|codec| codec == "hevc")
+}
+/// HDR10 and HLG sources need tone mapping when they become 8-bit H.264.
+pub(crate) async fn is_hdr(state: &AppState, path: &Path) -> bool {
+    let streams: Option<String> =
+        sqlx::query_scalar("SELECT streams_json FROM media_items WHERE path=?")
+            .bind(path.to_string_lossy())
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+    serde_json::from_str::<Vec<serde_json::Value>>(&streams.unwrap_or_default())
+        .unwrap_or_default()
+        .iter()
+        .any(|s| {
+            s["codec_type"] == "video"
+                && matches!(
+                    s["color_transfer"].as_str(),
+                    Some("smpte2084" | "arib-std-b67")
+                )
+        })
 }
 async fn serve_output(
     state: &AppState,
@@ -187,20 +296,27 @@ async fn serve_output(
     audio_index: Option<usize>,
     shape: Shape,
     audio_filter: Option<String>,
+    max_height: Option<u32>,
+    clip: Option<(f64, OwnedSemaphorePermit)>,
 ) -> Result<Response> {
     let effective = crate::api::v1::settings::effective(state).await?;
     let state = &effective;
-    let segment = shape == Shape::Segment;
     let audio_only = shape == Shape::AudioOnly;
     let budget = if audio_only {
         &state.aether.aux_audio
     } else {
         &state.transcodes
     };
-    let permit = budget
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| AppError::Busy)?;
+    let (limit, permit) = match clip {
+        Some((seconds, permit)) => (Some(seconds), permit),
+        None => (
+            None,
+            budget
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| AppError::Busy)?,
+        ),
+    };
     // A copy seek starts at a keyframe before the requested time. The probe that finds
     // that origin runs while FFmpeg starts instead of delaying it; both must succeed.
     let origin_probe = (!transcode && !audio_only && start_seconds > 0.0).then(|| {
@@ -209,130 +325,18 @@ async fn serve_output(
             remux_origin(&state, &path, start_seconds).await
         }))
     });
-    let backends = if transcode {
-        super::hardware::discover(state).await
-    } else {
-        vec![super::hardware::Backend::Software]
-    };
-    let mut initialized = None;
-    for backend in backends {
-        let mut command = Command::new(&state.config.ffmpeg);
-        command
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-protocol_whitelist",
-                "file,pipe",
-            ]);
-        if transcode {
-            command.args(backend.input_args(&state.config.vaapi_device));
-        }
-        if start_seconds > 0.0 {
-            command.args(["-ss", &format!("{start_seconds:.6}")]);
-        }
-        command.arg("-i").arg(path);
-        if audio_only {
-            command.args([
-                "-map".to_owned(),
-                format!("0:a:{}", audio_index.unwrap_or(0)),
-                "-vn".into(),
-                "-sn".into(),
-                "-dn".into(),
-                "-map_metadata".into(),
-                "-1".into(),
-            ]);
-            command.args(audio_encode_args(audio_filter.as_deref()));
-        } else {
-            command.args(mapping_args(audio_index));
-        }
-        if audio_only {
-            // Codec arguments were added together with the mapping above.
-        } else if transcode {
-            let mut args = backend.output_args();
-            if backend == super::hardware::Backend::Software {
-                let settings = crate::api::v1::settings::values(state).await?;
-                if let Some(n) = args.iter().position(|a| a == "-preset") {
-                    args[n + 1] = settings
-                        .get("transcode_preset")
-                        .cloned()
-                        .unwrap_or("ultrafast".into());
-                }
-            }
-            command.args(args);
-            if let Some(filter) = &audio_filter {
-                command.args(["-af", filter, "-ac", "2"]);
-            }
-        } else if audio_filter.is_some() {
-            // Night mode on the remux path: packets of the video are still copied.
-            command.args(["-c:v", "copy"]);
-            command.args(audio_encode_args(audio_filter.as_deref()));
-        } else {
-            command.args(["-c", "copy"]);
-        }
-        if segment {
-            command.args([
-                "-t",
-                "6",
-                "-output_ts_offset",
-                &format!("{start_seconds:.6}"),
-                "-muxdelay",
-                "0",
-                "-muxpreload",
-                "0",
-                "-f",
-                "mpegts",
-                "pipe:1",
-            ]);
-        } else {
-            command.args([
-                "-movflags",
-                "+frag_keyframe+empty_moov+default_base_moof",
-                "-frag_duration",
-                "100000",
-                "-flush_packets",
-                "1",
-                "-f",
-                "mp4",
-                "pipe:1",
-            ]);
-        }
-        let Ok(mut child) = command.spawn() else {
-            continue;
-        };
-        let mut stdout = child.stdout.take().ok_or(AppError::Pipeline)?;
-        // Hold the initialization segment until an actual media fragment arrives.
-        // FFmpeg can emit ftyp/moov and THEN fail to initialize a GPU encoder.
-        let startup = tokio::select! {
-            _ = state.shutdown.cancelled()=>None,
-            result = tokio::time::timeout(Duration::from_secs(12), async {
-                let mut initial = Vec::new(); let mut buffer = [0u8;16384];
-                loop {
-                    let count = stdout.read(&mut buffer).await.ok()?;
-                    if count==0 || initial.len()+count>8*1024*1024 { return None }
-                    initial.extend_from_slice(&buffer[..count]);
-                    if (segment && initial.len()>=188*3 && initial[0]==0x47) || (!segment && has_media_fragment(&initial)) { return Some(initial) }
-                }
-            }) => result.ok().flatten(),
-        };
-        if let Some(initial) = startup {
-            tracing::info!(backend = backend.name(), "stream encoder initialized");
-            initialized = Some((child, stdout, initial, backend));
-            break;
-        }
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        tracing::warn!(
-            backend = backend.name(),
-            "encoder initialization failed; trying fallback"
-        );
-    }
-    let (mut child, mut stdout, initial, backend) = initialized.ok_or(AppError::Pipeline)?;
+    let (mut child, mut stdout, initial, backend) = launch(
+        state,
+        path,
+        transcode,
+        start_seconds,
+        audio_index,
+        shape,
+        audio_filter.as_deref(),
+        max_height,
+        limit,
+    )
+    .await?;
     let origin = match origin_probe {
         Some(mut probe) => match (&mut probe.0).await {
             Ok(Ok(origin)) => origin,
@@ -390,7 +394,7 @@ async fn serve_output(
         .header(
             "content-type",
             match shape {
-                Shape::Segment => "video/mp2t",
+                Shape::Transport => "video/mp2t",
                 Shape::AudioOnly => "audio/mp4",
                 Shape::Video => "video/mp4",
             },
@@ -400,6 +404,172 @@ async fn serve_output(
         .header("x-media-start-seconds", format!("{origin:.6}"))
         .body(Body::from_stream(stream))
         .map_err(|e| AppError::Internal(e.into()))
+}
+
+/// Start FFmpeg with the first variant that really produces media.
+#[allow(clippy::too_many_arguments)]
+async fn launch(
+    state: &AppState,
+    path: &Path,
+    transcode: bool,
+    start_seconds: f64,
+    audio_index: Option<usize>,
+    shape: Shape,
+    audio_filter: Option<&str>,
+    max_height: Option<u32>,
+    limit: Option<f64>,
+) -> Result<(Child, ChildStdout, Vec<u8>, Backend)> {
+    let segment = shape == Shape::Transport;
+    let audio_only = shape == Shape::AudioOnly;
+    let settings = crate::api::v1::settings::values(state).await?;
+    let attempts = if transcode {
+        let backends = super::hardware::discover(state).await;
+        let wanted = settings.get("tone_mapping").is_none_or(|v| v != "false");
+        let maps = if wanted && is_hdr(state, path).await {
+            super::hardware::tone_maps(&super::hardware::capabilities(state).await)
+        } else {
+            vec![]
+        };
+        attempts(backends, &maps)
+    } else {
+        attempts(vec![Backend::Software], &[])
+    };
+    for attempt in attempts {
+        let backend = attempt.backend;
+        let mut command = Command::new(&state.config.ffmpeg);
+        command
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-protocol_whitelist",
+                "file,pipe",
+            ]);
+        if transcode {
+            command.args(backend.input_args(&state.config.vaapi_device, attempt.gpu_frames));
+        }
+        if start_seconds > 0.0 {
+            command.args(["-ss", &format!("{start_seconds:.6}")]);
+        }
+        if let Some(seconds) = limit {
+            command.args(["-t", &format!("{seconds:.3}")]);
+        }
+        command.arg("-i").arg(path);
+        if audio_only {
+            command.args([
+                "-map".to_owned(),
+                format!("0:a:{}", audio_index.unwrap_or(0)),
+                "-vn".into(),
+                "-sn".into(),
+                "-dn".into(),
+                "-map_metadata".into(),
+                "-1".into(),
+            ]);
+            command.args(audio_encode_args(audio_filter));
+        } else {
+            command.args(mapping_args(audio_index));
+        }
+        if audio_only {
+            // Codec arguments were added together with the mapping above.
+        } else if transcode {
+            let quality = super::hardware::Quality::resolve(&settings, max_height);
+            let mut args = backend.output_args(quality, attempt.gpu_frames, attempt.tone_map);
+            if backend == Backend::Software {
+                if let Some(n) = args.iter().position(|a| a == "-preset") {
+                    args[n + 1] = settings
+                        .get("transcode_preset")
+                        .cloned()
+                        .unwrap_or("ultrafast".into());
+                }
+            }
+            if segment && let Some(n) = args.iter().position(|a| a == "-force_key_frames") {
+                args[n + 1] = format!("expr:gte(t,n_forced*{})", super::hls::SEGMENT_SECONDS);
+            }
+            command.args(args);
+            if let Some(filter) = audio_filter {
+                command.args(["-af", filter, "-ac", "2"]);
+            }
+        } else if audio_filter.is_some() {
+            // Night mode on the remux path: packets of the video are still copied.
+            command.args(["-c:v", "copy"]);
+            if is_hevc(state, path).await {
+                command.args(["-tag:v", "hvc1"]);
+            }
+            command.args(audio_encode_args(audio_filter));
+        } else {
+            // Safari plays HEVC in MP4 only under this tag; other codecs ignore the request.
+            command.args(["-c", "copy"]);
+            if is_hevc(state, path).await {
+                command.args(["-tag:v", "hvc1"]);
+            }
+        }
+        if segment {
+            command.args([
+                "-output_ts_offset",
+                &format!("{start_seconds:.6}"),
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
+                "-mpegts_flags",
+                "+pat_pmt_at_frames",
+                "-f",
+                "mpegts",
+                "pipe:1",
+            ]);
+        } else {
+            command.args([
+                "-movflags",
+                // Not delay_moov: with some AC-3 files FFmpeg 9 then never writes a byte.
+                "+frag_keyframe+empty_moov+default_base_moof",
+                "-frag_duration",
+                "100000",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ]);
+        }
+        let Ok(mut child) = command.spawn() else {
+            continue;
+        };
+        let mut stdout = child.stdout.take().ok_or(AppError::Pipeline)?;
+        // Hold the initialization segment until an actual media fragment arrives.
+        // FFmpeg can emit ftyp/moov and THEN fail to initialize a GPU encoder.
+        let startup = tokio::select! {
+            _ = state.shutdown.cancelled()=>None,
+            result = tokio::time::timeout(Duration::from_secs(12), async {
+                let mut initial = Vec::new(); let mut buffer = [0u8;16384];
+                loop {
+                    let count = stdout.read(&mut buffer).await.ok()?;
+                    if count==0 || initial.len()+count>8*1024*1024 { return None }
+                    initial.extend_from_slice(&buffer[..count]);
+                    if (segment && initial.len()>=188*3 && initial[0]==0x47) || (!segment && has_media_fragment(&initial)) { return Some(initial) }
+                }
+            }) => result.ok().flatten(),
+        };
+        if let Some(initial) = startup {
+            tracing::info!(backend = backend.name(), "stream encoder initialized");
+            if transcode && backend != Backend::Software {
+                *state
+                    .aether
+                    .working_encoder
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(backend);
+            }
+            return Ok((child, stdout, initial, backend));
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        tracing::warn!(?attempt, "encoder initialization failed; trying fallback");
+    }
+    Err(AppError::Pipeline)
 }
 
 /// The MP4 pipe normalizes its first decode timestamp to zero. A copy seek starts
@@ -476,5 +646,18 @@ mod tests {
         assert_eq!(&night[..2], ["-af", "anull"]);
         assert!(night.windows(2).any(|w| w == ["-c:a", "aac"]));
         assert!(!audio_encode_args(None).contains(&"-af".to_owned()));
+    }
+
+    #[test]
+    fn untoned_hdr_is_the_last_resort_of_each_backend() {
+        let list = attempts(vec![Backend::Nvenc, Backend::Software], &["a", "b"]);
+        let plain: Vec<_> = list
+            .iter()
+            .map(|a| (a.backend == Backend::Nvenc, a.gpu_frames, a.tone_map))
+            .collect();
+        assert_eq!(plain[0], (true, true, Some("a")));
+        assert_eq!(plain[5], (true, false, None));
+        assert_eq!(plain[6], (false, false, Some("a")));
+        assert_eq!(attempts(vec![Backend::Software], &[]).len(), 1);
     }
 }

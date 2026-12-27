@@ -53,6 +53,17 @@ pub fn failure(worker: &str, error: &anyhow::Error) {
     tracing::error!(worker, error_kind=kind, error_code=%code, "background operation failed; catalog retained");
 }
 
+/// Requests that went well and fast would push everything worth reading out of the history.
+fn routine(text: &str) -> bool {
+    let number = |name: &str| {
+        let rest = &text[text.find(name)? + name.len()..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end].parse::<u64>().ok()
+    };
+    matches!((number(" status="), number(" elapsed_ms=")), (Some(s), Some(ms)) if s < 500 && ms < 2000)
+}
 /// Retain messages only: arbitrary debug fields may include private paths or URLs.
 pub struct LogLayer;
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogLayer {
@@ -80,8 +91,23 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogLayer {
         }
         let mut m = Message(String::new());
         e.record(&mut m);
-        if !m.0.is_empty() {
+        if !m.0.is_empty() && !routine(&m.0) {
             event(&format!("{} · {}", e.metadata().level(), m.0));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_slow_or_failed_requests_are_kept() {
+        let line = |status, ms| {
+            super::routine(&format!(
+                "message=HTTP request completed request_id=a status={status} elapsed_ms={ms}"
+            ))
+        };
+        assert!(line(200, 3) && line(404, 3));
+        assert!(!line(500, 3) && !line(200, 9000));
+        assert!(!super::routine("message=scan finished"));
     }
 }

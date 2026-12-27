@@ -92,6 +92,14 @@ pub struct Credentials {
     #[serde(alias = "Pw", alias = "Password")]
     pub password: String,
 }
+/// Hashing is slow on purpose, so only a few run at once; a family signing in together queues.
+async fn slot(state: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    let free = state.login_slots.clone().acquire_owned();
+    match tokio::time::timeout(std::time::Duration::from_secs(5), free).await {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(AppError::Busy),
+    }
+}
 /// Verify credentials under login budgets and return the account plus a new expiring token.
 pub async fn authenticate(state: &AppState, credentials: Credentials) -> Result<(User, String)> {
     // Bound expensive password hashing and brute force attempts. Global budget is deliberate
@@ -108,11 +116,7 @@ pub async fn authenticate(state: &AppState, credentials: Credentials) -> Result<
     }
     window.1 += 1;
     drop(window);
-    let permit = state
-        .login_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| AppError::Busy)?;
+    let permit = slot(state).await?;
     if credentials.username.len() > 256 || credentials.password.len() > 1024 {
         return Err(AppError::Unauthorized);
     }
@@ -145,21 +149,7 @@ pub async fn authenticate(state: &AppState, credentials: Credentials) -> Result<
         })?;
     let valid = receiver.await.map_err(|e| AppError::Internal(e.into()))?;
     let (id, username, _, is_admin) = row.filter(|_| valid).ok_or(AppError::Unauthorized)?;
-    let token = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    sqlx::query("DELETE FROM auth_tokens WHERE expires_at <= unixepoch()")
-        .execute(&state.pool)
-        .await?;
-    sqlx::query(
-        "INSERT INTO auth_tokens(token_hash,user_id,expires_at) VALUES (?,?,unixepoch()+604800)",
-    )
-    .bind(hash_token(&token))
-    .bind(&id)
-    .execute(&state.pool)
-    .await?;
+    let token = issue(state, &id).await?;
     Ok((
         User {
             id,
@@ -168,6 +158,46 @@ pub async fn authenticate(state: &AppState, credentials: Credentials) -> Result<
         },
         token,
     ))
+}
+/// A secret nobody can guess.
+pub fn new_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+/// Start a session for an account that has already proven who it is.
+pub async fn issue(state: &AppState, user_id: &str) -> Result<String> {
+    let token = new_token();
+    sqlx::query("DELETE FROM auth_tokens WHERE expires_at <= unixepoch()")
+        .execute(&state.pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO auth_tokens(token_hash,user_id,expires_at) VALUES (?,?,unixepoch()+?)",
+    )
+    .bind(hash_token(&token))
+    .bind(user_id)
+    .bind(STAY as i64)
+    .execute(&state.pool)
+    .await?;
+    Ok(token)
+}
+/// How long a browser stays signed in without being used.
+pub const STAY: u64 = 30 * 24 * 3600;
+/// Hash a new password away from the async threads, within the login budget.
+pub async fn hash_password(state: &AppState, password: String) -> Result<String> {
+    let permit = slot(state).await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Argon2::default()
+            .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map(|h| h.to_string())
+            .map_err(|e| anyhow::anyhow!(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.into()))?
+    .map_err(AppError::Internal)
 }
 /// Format a strict HttpOnly session cookie with lifetime in seconds and optional Secure flag.
 pub fn cookie(state: &AppState, token: &str, age: u64) -> String {
@@ -187,7 +217,7 @@ pub async fn login(
 ) -> Result<Response> {
     let (user, token) = authenticate(&state, credentials).await?;
     Ok((
-        [(header::SET_COOKIE, cookie(&state, &token, 604800))],
+        [(header::SET_COOKIE, cookie(&state, &token, STAY))],
         Json(json!({"user": {"id": user.id, "username": user.username, "is_admin":user.is_admin}})),
     )
         .into_response())
@@ -239,6 +269,7 @@ pub async fn require_auth(
                 .ok()
                 .and_then(|q| {
                     q.0.get("api_key")
+                        .or_else(|| q.0.get("ApiKey"))
                         .or_else(|| q.0.get("AccessToken"))
                         .cloned()
                 })
@@ -247,9 +278,26 @@ pub async fn require_auth(
     if token.len() > 256 {
         return Err(AppError::Unauthorized);
     }
-    let row: Option<(String, String, bool)> = sqlx::query_as("SELECT u.id,u.username,u.is_admin FROM users u JOIN auth_tokens t ON t.user_id=u.id WHERE t.token_hash=? AND t.expires_at>unixepoch()")
+    let row: Option<(String, String, bool, i64)> = sqlx::query_as("SELECT u.id,u.username,u.is_admin,t.expires_at-unixepoch() FROM users u JOIN auth_tokens t ON t.user_id=u.id WHERE t.token_hash=? AND t.expires_at>unixepoch()")
         .bind(hash_token(&token)).fetch_optional(&state.pool).await?;
-    let (id, username, is_admin) = row.ok_or(AppError::Unauthorized)?;
+    let (id, username, is_admin, left) = row.ok_or(AppError::Unauthorized)?;
+    // Used once a day is enough to stay signed in; an unused session still runs out.
+    let renew = left < (STAY - 24 * 3600) as i64;
+    if renew {
+        sqlx::query("UPDATE auth_tokens SET expires_at=unixepoch()+? WHERE token_hash=?")
+            .bind(STAY as i64)
+            .bind(hash_token(&token))
+            .execute(&state.pool)
+            .await?;
+    }
+    let browser = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains(&format!("media_session={token}")));
+    let renewed = (renew && browser)
+        .then(|| cookie(&state, &token, STAY).parse().ok())
+        .flatten();
     req.extensions_mut().insert(User {
         id,
         username,
@@ -257,7 +305,14 @@ pub async fn require_auth(
     });
     req.extensions_mut().insert(TokenHash(hash_token(&token)));
     req.extensions_mut().insert(MediaToken(token));
-    Ok(next.run(req).await)
+    let mut response = next.run(req).await;
+    // Signing out sets its own cookie, which must win.
+    if let Some(value) = renewed
+        && !response.headers().contains_key(header::SET_COOKIE)
+    {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    Ok(response)
 }
 /// SHA-256 session-token digest used to revoke the current session.
 #[derive(Clone)]

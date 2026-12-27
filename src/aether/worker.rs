@@ -16,6 +16,9 @@ use std::{process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 
 const SUBTITLE_BYTES: u64 = 8 * 1024 * 1024;
+/// Classification needs line density, not the whole text. Reading a subtitle track means
+/// reading the video around it, so only this part of longer files is sampled.
+const SAMPLE_SECONDS: f64 = 360.0;
 const WORK_BUDGET: Duration = Duration::from_secs(2);
 
 /// Process a bounded slice of pending analysis; return whether any work was done.
@@ -110,7 +113,14 @@ async fn read_bounded(path: &std::path::Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Extract every embedded text subtitle of one file in a single FFmpeg pass.
+/// Start of the sampled window, or `None` when the whole file is short enough to read.
+fn sample_start(runtime: Option<f64>) -> Option<f64> {
+    runtime
+        .filter(|r| r.is_finite() && *r > SAMPLE_SECONDS * 2.0)
+        .map(|r| r * 0.3)
+}
+
+/// Extract the sampled window of every embedded text subtitle in a single FFmpeg pass.
 async fn extract_embedded(
     state: &AppState,
     item: &MediaItem,
@@ -139,9 +149,16 @@ async fn extract_embedded(
             "1",
             "-protocol_whitelist",
             "file,pipe",
-            "-i",
-        ])
-        .arg(&source);
+        ]);
+    if let Some(start) = sample_start(item.runtime_seconds) {
+        command.args([
+            "-ss",
+            &format!("{start:.3}"),
+            "-t",
+            &SAMPLE_SECONDS.to_string(),
+        ]);
+    }
+    command.arg("-i").arg(&source);
     let mut outputs = Vec::new();
     for (index, format) in tracks {
         let (muxer, extension) = match format {
@@ -211,7 +228,19 @@ pub async fn analyse_subtitles(state: &AppState, item: &MediaItem) -> anyhow::Re
             embedded.push((index, format_for(codec)));
         }
     }
-    if !embedded.is_empty()
+    // A single unlabelled track per language has only one possible use: nothing to decide.
+    let undecided = tracks.iter().any(|t| {
+        let meta = resolver::track_meta(t);
+        meta.forced
+            || tracks
+                .iter()
+                .filter(|o| resolver::track_meta(o).language == meta.language)
+                .count()
+                > 1
+    });
+    let started = std::time::Instant::now();
+    if undecided
+        && !embedded.is_empty()
         && let Some(extracted) = extract_embedded(state, item, &embedded).await
     {
         for (index, text) in extracted {
@@ -222,13 +251,24 @@ pub async fn analyse_subtitles(state: &AppState, item: &MediaItem) -> anyhow::Re
             texts.push((index, format, text));
         }
     }
+    // Leave the disk as much time as we took from it: someone may be watching.
+    tokio::select! {
+        _ = state.shutdown.cancelled() => {}
+        _ = tokio::time::sleep(started.elapsed().min(Duration::from_secs(30))) => {}
+    }
+    let sample = sample_start(item.runtime_seconds);
     let stats: Vec<(u64, Stats)> = texts
         .iter()
         .map(|(index, format, text)| {
-            (
-                *index,
-                classify::stats(&subtitles::parse(*format, text), item.runtime_seconds),
-            )
+            let mut cues = subtitles::parse(*format, text);
+            // Sidecar files are read whole; compare them over the same window.
+            if let Some(start) = sample
+                && !embedded.iter().any(|t| t.0 == *index)
+            {
+                cues.retain(|c| (start..start + SAMPLE_SECONDS).contains(&c.start));
+            }
+            let runtime = sample.map_or(item.runtime_seconds, |_| Some(SAMPLE_SECONDS));
+            (*index, classify::stats(&cues, runtime))
         })
         .collect();
     let mut tx = state.pool.begin().await?;

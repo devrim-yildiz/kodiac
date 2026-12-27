@@ -34,9 +34,12 @@
 pub mod aether;
 pub mod api;
 pub mod auth;
+pub mod backup;
+pub mod cache;
 pub mod config;
 pub mod db;
 pub mod diagnostics;
+pub mod discovery;
 pub mod error;
 pub mod scanner;
 pub mod streaming;
@@ -52,6 +55,18 @@ use tokio_util::sync::CancellationToken;
 pub struct AppState {
     /// Current immutable fuzzy-search snapshot.
     pub search_index: Arc<tokio::sync::RwLock<Arc<api::v1::curation::SearchIndex>>>,
+    /// Preview clips, seek thumbnails and skip ranges.
+    pub scenes: Arc<api::v1::scenes::Scenes>,
+    /// Open windows for remote control.
+    pub devices: Arc<api::v1::devices::Devices>,
+    /// Devices waiting to be let in by code.
+    pub quick: Arc<api::jellyfin::quick::Wishes>,
+    /// Rounds of people watching together.
+    pub parties: Arc<api::v1::party::Parties>,
+    /// Running HLS encodes.
+    pub hls: Arc<streaming::hls::Sessions>,
+    /// Projections kept until the data behind them changes.
+    pub cache: Arc<cache::Cache>,
     /// Monotonic startup instant used for uptime.
     pub started: std::time::Instant,
     /// Latest scan progress exposed by administrator diagnostics.
@@ -91,6 +106,12 @@ impl AppState {
                 .await?;
         Ok(Self {
             search_index: Arc::new(tokio::sync::RwLock::new(Arc::new(Default::default()))),
+            scenes: Arc::default(),
+            devices: Arc::default(),
+            quick: Arc::default(),
+            parties: Arc::default(),
+            hls: Arc::default(),
+            cache: Arc::default(),
             started: std::time::Instant::now(),
             scan_status: Arc::new(std::sync::Mutex::new(
                 serde_json::json!({"running":false,"indexed":0}),
@@ -158,7 +179,23 @@ pub fn router(state: AppState) -> anyhow::Result<axum::Router> {
             state.clone(),
             auth::require_auth,
         ));
-    Ok(axum::Router::new().merge(protected).merge(api::jellyfin::public_router())
+    // JSON shrinks to a tenth; media is already compressed and must keep its byte ranges.
+    let compress = {
+        use tower_http::compression::{
+            CompressionLayer,
+            predicate::{DefaultPredicate, NotForContentType, Predicate},
+        };
+        CompressionLayer::new()
+            .quality(tower_http::CompressionLevel::Fastest)
+            .compress_when(
+                DefaultPredicate::new()
+                    .and(NotForContentType::new("video/"))
+                    .and(NotForContentType::new("audio/"))
+                    .and(NotForContentType::new("font/"))
+                    .and(NotForContentType::new("application/octet-stream")),
+            )
+    };
+    let routes = axum::Router::new().merge(protected).merge(api::jellyfin::public_router())
         .route("/api/v1/health", get(api::v1::health))
         .route("/api/v1/live", get(|| async { axum::Json(serde_json::json!({"status":"alive"})) }))
         .route("/api/v1/login", axum::routing::post(auth::login))
@@ -169,5 +206,10 @@ pub fn router(state: AppState) -> anyhow::Result<axum::Router> {
         .layer(middleware::from_fn(api::request_diagnostics))
         // Do not use the default request span: URIs can contain Jellyfin access tokens.
         .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<axum::body::Body>| tracing::info_span!("http", method = %req.method(), path = %req.uri().path())))
-        .with_state(state))
+        .layer(compress)
+        .with_state(state);
+    // Runs before routing, so Jellyfin clients may use their own path spelling.
+    Ok(axum::Router::new()
+        .fallback_service(routes)
+        .layer(middleware::from_fn(api::jellyfin::extra::normalize)))
 }

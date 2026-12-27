@@ -80,7 +80,8 @@ pub async fn run(state: AppState, role: Role) -> anyhow::Result<()> {
                     let analysis = crate::aether::worker::run_once(&state).await?;
                     Ok(frames || analysis)
                 }
-                Role::Metadata => crate::scanner::tmdb_worker::run_once(&state).await,
+                Role::Metadata => Ok(crate::scanner::tmdb_worker::run_once(&state).await?
+                    || crate::scanner::logos::run_once(&state).await?),
                 _ => unreachable!(),
             }
         };

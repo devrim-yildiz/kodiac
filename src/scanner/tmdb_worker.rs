@@ -17,6 +17,8 @@ pub struct TmdbClient {
     pub(crate) client: reqwest::Client,
     pub(crate) api_base: String,
     pub(crate) image_base: String,
+    /// Full-resolution backdrop base, stored beside the small copy.
+    pub(crate) image_base_large: String,
     bucket: Mutex<Bucket>,
     rate: f64,
     capacity: f64,
@@ -31,6 +33,7 @@ impl TmdbClient {
                 .build()?,
             api_base: "https://api.themoviedb.org/3/".into(),
             image_base: "https://image.tmdb.org/t/p/w780".into(),
+            image_base_large: "https://image.tmdb.org/t/p/original".into(),
             bucket: Mutex::new(Bucket {
                 tokens: 4.0,
                 updated: Instant::now(),
@@ -41,21 +44,21 @@ impl TmdbClient {
         })
     }
     async fn acquire(&self) {
+        // Held while waiting: the lock is a queue, so a person's request comes after at most one
+        // of the background worker's instead of losing every race against it.
+        let mut b = self.bucket.lock().await;
         loop {
-            let wait = {
-                let mut b = self.bucket.lock().await;
-                let now = Instant::now();
-                b.tokens = (b.tokens + now.duration_since(b.updated).as_secs_f64() * self.rate)
-                    .min(self.capacity);
-                b.updated = now;
-                if now < b.blocked_until {
-                    b.blocked_until - now
-                } else if b.tokens >= 1.0 {
-                    b.tokens -= 1.0;
-                    return;
-                } else {
-                    Duration::from_secs_f64((1.0 - b.tokens) / self.rate)
-                }
+            let now = Instant::now();
+            b.tokens = (b.tokens + now.duration_since(b.updated).as_secs_f64() * self.rate)
+                .min(self.capacity);
+            b.updated = now;
+            let wait = if now < b.blocked_until {
+                b.blocked_until - now
+            } else if b.tokens >= 1.0 {
+                b.tokens -= 1.0;
+                return;
+            } else {
+                Duration::from_secs_f64((1.0 - b.tokens) / self.rate)
             };
             tokio::time::sleep(wait).await;
         }
@@ -95,6 +98,54 @@ fn retry_after(header: Option<&str>) -> Duration {
         })
         .unwrap_or(Duration::from_secs(60))
         .clamp(Duration::from_secs(1), Duration::from_secs(86400))
+}
+/// Bring the parts of one series together whose files carry different names, such as a season
+/// released under its own title. Parts that hold the same episode stay apart: two versions.
+async fn join_parts(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    episode: &str,
+) -> sqlx::Result<()> {
+    let parts: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT s.id,s.library_id,s.identity_name,min(i.series_name) FROM shows mine JOIN shows s ON s.tmdb_id=mine.tmdb_id AND s.library_id=mine.library_id JOIN seasons se ON se.show_id=s.id JOIN episodes e ON e.season_id=se.id JOIN media_items i ON i.id=e.id AND i.available=1 AND i.series_name IS NOT NULL WHERE mine.id=(SELECT se.show_id FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE e.id=?) GROUP BY s.id ORDER BY length(s.identity_name),s.id",
+    )
+    .bind(episode)
+    .fetch_all(&mut **tx)
+    .await?;
+    let Some(((keep, library, _, name), others)) = parts.split_first() else {
+        return Ok(());
+    };
+    for (show, _, identity, _) in others {
+        const EPISODES: &str = "SELECT i.season,i.episode FROM media_items i JOIN episodes e ON e.id=i.id JOIN seasons se ON se.id=e.season_id WHERE se.show_id=? AND i.available=1";
+        let both: Option<i64> = sqlx::query_scalar(&format!(
+            "SELECT 1 FROM ({EPISODES} INTERSECT {EPISODES}) LIMIT 1"
+        ))
+        .bind(keep)
+        .bind(show)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if both.is_some() {
+            continue;
+        }
+        // The scanner reads names from files again and again; this tells it where they belong.
+        sqlx::query("INSERT INTO series_aliases(library_id,identity_name,series_name) VALUES(?,?,?) ON CONFLICT DO UPDATE SET series_name=excluded.series_name")
+            .bind(library).bind(identity).bind(name).execute(&mut **tx).await?;
+        sqlx::query("UPDATE media_items SET series_name=? WHERE id IN(SELECT e.id FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE se.show_id=?)")
+            .bind(name).bind(show).execute(&mut **tx).await?;
+        for list in [
+            "profile_titles SET title_id",
+            "collection_shows SET show_id",
+        ] {
+            let column = list.rsplit(' ').next().unwrap_or_default();
+            sqlx::query(&format!("UPDATE OR IGNORE {list}=? WHERE {column}=?"))
+                .bind(keep)
+                .bind(show)
+                .execute(&mut **tx)
+                .await?;
+        }
+        sqlx::query("DELETE FROM shows WHERE id=? AND NOT EXISTS(SELECT 1 FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE se.show_id=shows.id)")
+            .bind(show).execute(&mut **tx).await?;
+    }
+    Ok(())
 }
 /// One durable job. A single worker owns the queue; no unbounded in-memory backlog.
 /// Cancellation drops any in-flight request/transaction. The pending job survives.
@@ -150,7 +201,7 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<bool> {
         title: series
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(if episode.is_some() {
-                parsed.title
+                parsed.title.clone()
             } else {
                 title
             }),
@@ -170,9 +221,44 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<bool> {
             .await?
             .flatten()
     };
-    match metadata::fetch(state, &scene, kind == "episode", known_id).await {
+    let mut found = metadata::fetch(state, &scene, kind == "episode", known_id).await;
+    // The folder named the film; the file itself may do it better.
+    let own = parsed.title.trim();
+    if kind == "movie" && matches!(found, Ok(None)) && !own.is_empty() && own != scene.title {
+        let scene = Scene {
+            title: own.to_owned(),
+            year: parsed.year.or(scene.year),
+            ..scene.clone()
+        };
+        found = metadata::fetch(state, &scene, false, None).await;
+    }
+    if kind == "episode" && matches!(found, Ok(None)) && known_id.is_none() {
+        // anime/Demon Slayer/Staffel 3/Demon.Slayer.Swordsmith.Village.Arc.S03E01.mkv
+        let folder = std::path::Path::new(&path)
+            .strip_prefix(&state.config.media_path)
+            .ok()
+            .and_then(|p| {
+                // A network root leaves its separator as a part of its own.
+                let mut names = p.components().filter_map(|c| match c {
+                    std::path::Component::Normal(name) => Some(name),
+                    _ => None,
+                });
+                let series = names.nth(1)?;
+                names.next().map(|_| series.to_string_lossy().into_owned())
+            })
+            .filter(|name| *name != scene.title);
+        if let Some(title) = folder {
+            let scene = Scene {
+                title,
+                year: None,
+                ..scene
+            };
+            found = metadata::fetch(state, &scene, true, None).await;
+        }
+    }
+    match found {
         Ok(result) => {
-            let mut tx = state.pool.begin().await?;
+            let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
             // A rescan may have changed the file or local metadata while HTTP was in flight.
             let current:Option<(bool,i64)>=sqlx::query_as("SELECT i.local_metadata,j.revision FROM media_items i JOIN tmdb_jobs j ON j.media_item_id=i.id WHERE i.id=?")
                 .bind(&id).fetch_optional(&mut *tx).await?;
@@ -180,7 +266,13 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<bool> {
                 if revision != current_revision {
                     return Ok(true);
                 }
-                if let Some(data) = result {
+                if let Some(data) = result.as_ref().filter(|_| kind == "episode") {
+                    sqlx::query("UPDATE shows SET poster_path=CASE WHEN replace(poster_path,char(92),'/') LIKE '%/extracted/%' THEN COALESCE(?,poster_path) ELSE poster_path END,backdrop_path=CASE WHEN replace(backdrop_path,char(92),'/') LIKE '%/extracted/%' THEN COALESCE(?,backdrop_path) ELSE backdrop_path END WHERE id=(SELECT se.show_id FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE e.id=?)").bind(&data.poster).bind(&data.backdrop).bind(&id).execute(&mut *tx).await?;
+                    sqlx::query("UPDATE shows SET genres_json=CASE WHEN genres_json='[]' OR NOT EXISTS(SELECT 1 FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN media_items i ON i.id=e.id WHERE se.show_id=shows.id AND i.local_metadata=1) THEN ? ELSE genres_json END,title=CASE WHEN ?=0 THEN ? ELSE title END,overview=CASE WHEN overview='' THEN ? ELSE overview END,tmdb_id=?,poster_path=COALESCE(poster_path,?),backdrop_path=COALESCE(backdrop_path,?) WHERE id=(SELECT se.show_id FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE e.id=?)")
+                            .bind(&data.genres_json).bind(local).bind(&data.show_title).bind(&data.show_overview).bind(data.tmdb_id).bind(&data.poster).bind(&data.backdrop).bind(&id).execute(&mut *tx).await?;
+                }
+                let recognized = result.is_some();
+                if let Some(data) = result.filter(|d| !d.show_only) {
                     sqlx::query("UPDATE media_items SET is_anime=MAX(is_anime,?),matched_season=?,matched_episode=? WHERE id=?")
                         .bind(data.is_anime).bind(data.matched_episode.map(|(s,_)|s)).bind(data.matched_episode.map(|(_,e)|e))
                         .bind(&id).execute(&mut *tx).await?;
@@ -202,11 +294,9 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<bool> {
                     // Replace extracted frames when official artwork becomes available.
                     sqlx::query("UPDATE media_items SET poster_path=CASE WHEN replace(poster_path,char(92),'/') LIKE '%/extracted/%' THEN COALESCE(?,poster_path) ELSE poster_path END,backdrop_path=CASE WHEN replace(backdrop_path,char(92),'/') LIKE '%/extracted/%' THEN COALESCE(?,backdrop_path) ELSE backdrop_path END WHERE id=?").bind(&data.poster).bind(&data.backdrop).bind(&id).execute(&mut *tx).await?;
 
-                    sqlx::query("UPDATE media_items SET title=CASE WHEN local_metadata=0 THEN ? ELSE title END,plot=CASE WHEN plot='' THEN ? ELSE plot END,year=COALESCE(year,?),poster_path=COALESCE(poster_path,?),backdrop_path=COALESCE(backdrop_path,?) WHERE id=?")
-                        .bind(&data.nfo.title).bind(&data.nfo.plot).bind(data.nfo.year).bind(&data.poster).bind(&data.backdrop).bind(&id).execute(&mut *tx).await?;
+                    sqlx::query("UPDATE media_items SET title=CASE WHEN local_metadata=0 THEN ? ELSE title END,plot=CASE WHEN plot='' OR plot=? THEN ? ELSE plot END,year=COALESCE(year,?),poster_path=COALESCE(poster_path,?),backdrop_path=COALESCE(backdrop_path,?) WHERE id=?")
+                        .bind(&data.nfo.title).bind(&data.show_overview).bind(&data.nfo.plot).bind(data.nfo.year).bind(&data.poster).bind(&data.backdrop).bind(&id).execute(&mut *tx).await?;
                     if kind == "episode" {
-                        sqlx::query("UPDATE shows SET poster_path=CASE WHEN replace(poster_path,char(92),'/') LIKE '%/extracted/%' THEN COALESCE(?,poster_path) ELSE poster_path END,backdrop_path=CASE WHEN replace(backdrop_path,char(92),'/') LIKE '%/extracted/%' THEN COALESCE(?,backdrop_path) ELSE backdrop_path END WHERE id=(SELECT se.show_id FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE e.id=?)").bind(&data.poster).bind(&data.backdrop).bind(&id).execute(&mut *tx).await?;
-
                         sqlx::query(
                             "UPDATE episodes SET still_path=CASE WHEN still_path IS NULL OR replace(still_path,char(92),'/') LIKE '%/extracted/%' THEN COALESCE(?,still_path) ELSE still_path END,tmdb_id=COALESCE(?,tmdb_id) WHERE id=?",
                         )
@@ -215,8 +305,6 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<bool> {
                         .bind(&id)
                         .execute(&mut *tx)
                         .await?;
-                        sqlx::query("UPDATE shows SET genres_json=CASE WHEN genres_json='[]' OR NOT EXISTS(SELECT 1 FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN media_items i ON i.id=e.id WHERE se.show_id=shows.id AND i.local_metadata=1) THEN ? ELSE genres_json END,title=CASE WHEN ?=0 THEN ? ELSE title END,overview=CASE WHEN overview='' THEN ? ELSE overview END,tmdb_id=?,poster_path=COALESCE(poster_path,?),backdrop_path=COALESCE(backdrop_path,?) WHERE id=(SELECT se.show_id FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE e.id=?)")
-                            .bind(&data.genres_json).bind(local).bind(data.show_title).bind(data.show_overview).bind(data.tmdb_id).bind(&data.poster).bind(&data.backdrop).bind(&id).execute(&mut *tx).await?;
                         sqlx::query("UPDATE seasons SET poster_path=COALESCE(poster_path,?),overview=CASE WHEN overview='' THEN ? ELSE overview END WHERE id=(SELECT season_id FROM episodes WHERE id=?)").bind(data.season_poster).bind(data.season_overview).bind(&id).execute(&mut *tx).await?;
                     } else {
                         sqlx::query("UPDATE movies SET genres_json=CASE WHEN ?=0 OR genres_json='[]' THEN ? ELSE genres_json END,tmdb_id=? WHERE id=?")
@@ -234,6 +322,9 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<bool> {
                             sqlx::query("INSERT OR IGNORE INTO collection_movies(collection_id,movie_id) SELECT id,? FROM collections WHERE tmdb_id=?").bind(&id).bind(cid).execute(&mut *tx).await?;
                         }
                     }
+                }
+                if recognized && kind == "episode" {
+                    join_parts(&mut tx, &id).await?;
                 }
                 sqlx::query("UPDATE tmdb_jobs SET attempts=0,completed_at=unixepoch(),next_attempt_at=unixepoch()+2592000,last_error=NULL WHERE media_item_id=?").bind(&id).execute(&mut *tx).await?;
             }
@@ -293,6 +384,7 @@ mod tests {
     struct Mock {
         calls: Arc<AtomicUsize>,
         fail_images: Arc<AtomicUsize>,
+        fail_large: Arc<AtomicUsize>,
         entered: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
         gate: bool,
@@ -307,7 +399,12 @@ mod tests {
                 .unwrap();
         }
         if path.starts_with("images/") {
-            let bytes = if mock.fail_images.load(Ordering::SeqCst) > 0 {
+            let failing = if path.starts_with("images/original/") {
+                &mock.fail_large
+            } else {
+                &mock.fail_images
+            };
+            let bytes = if failing.load(Ordering::SeqCst) > 0 {
                 b"invalid".to_vec()
             } else {
                 vec![0xff, 0xd8, 0xff, 0xd9]
@@ -370,6 +467,7 @@ mod tests {
         let mock = Mock {
             calls: Arc::new(AtomicUsize::new(0)),
             fail_images: Arc::new(AtomicUsize::new(0)),
+            fail_large: Arc::new(AtomicUsize::new(0)),
             entered: Arc::new(tokio::sync::Notify::new()),
             release: Arc::new(tokio::sync::Notify::new()),
             gate,
@@ -386,7 +484,42 @@ mod tests {
         let client = Arc::get_mut(&mut state.tmdb).unwrap();
         client.api_base = base.clone();
         client.image_base = format!("{base}images");
+        client.image_base_large = format!("{base}images/original");
         (dir, state, mock, task)
+    }
+    #[tokio::test]
+    async fn seasons_under_other_names_join_their_series() {
+        let (_dir, state, _mock, server) = fixture(false).await;
+        for (id, name, season) in [
+            ("ep2", "Alien Earth the second arc", 7),
+            ("ep3", "Alien Earth another version", 1),
+        ] {
+            sqlx::query("INSERT INTO media_items(id,library_id,path,kind,title,series_name,season,episode,container,size_bytes,modified_ns,scan_generation) SELECT ?,library_id,?,'episode','T',?,?,episode,'mkv',1,'1','g' FROM media_items WHERE id='ep'")
+                .bind(id).bind(id).bind(name).bind(season).execute(&state.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE media_items SET season=1 WHERE id='ep'")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shows SET tmdb_id=42")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let mut tx = state.pool.begin().await.unwrap();
+            join_parts(&mut tx, "ep2").await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        let shows: Vec<(String, String)> = sqlx::query_as("SELECT e.id,s.identity_name FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN shows s ON s.id=se.show_id ORDER BY e.id")
+            .fetch_all(&state.pool).await.unwrap();
+        assert_eq!(shows[0].1, shows[1].1, "another season moves over");
+        assert_ne!(shows[0].1, shows[2].1, "a second version stays apart");
+        let alias: String = sqlx::query_scalar("SELECT identity_name FROM series_aliases")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(alias, "alien earth the second arc");
+        server.abort();
     }
     #[tokio::test]
     async fn missing_episode_keeps_local_data_and_is_not_retried_immediately() {
@@ -500,10 +633,15 @@ mod tests {
             .unwrap()
             .map(|p| p.unwrap().path())
             .collect::<Vec<_>>();
-        assert_eq!(files.len(), 4);
+        assert_eq!(files.len(), 5);
         assert!(files.iter().all(|p| p.extension().unwrap() == "jpg"));
+        let backdrop: String = sqlx::query_scalar("SELECT backdrop_path FROM shows")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert!(metadata::large_variant(std::path::Path::new(&backdrop)).is_file());
         let calls = mock.calls.load(Ordering::SeqCst);
-        assert_eq!(calls, 8);
+        assert_eq!(calls, 9);
         sqlx::query("UPDATE tmdb_jobs SET completed_at=NULL,next_attempt_at=0")
             .execute(&state.pool)
             .await
@@ -511,6 +649,40 @@ mod tests {
         assert!(run_once(&state).await.unwrap());
         assert_eq!(mock.calls.load(Ordering::SeqCst), calls);
         assert!(!run_once(&state).await.unwrap());
+        server.abort();
+    }
+    #[tokio::test]
+    async fn failed_high_resolution_backdrop_does_not_fail_the_job() {
+        let (_dir, state, mock, server) = fixture(false).await;
+        mock.fail_large.store(1, Ordering::SeqCst);
+        assert!(run_once(&state).await.unwrap());
+        let done: bool = sqlx::query_scalar("SELECT completed_at IS NOT NULL FROM tmdb_jobs")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert!(done);
+        let names: Vec<String> = std::fs::read_dir(&state.config.metadata_path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 4);
+        assert!(
+            names
+                .iter()
+                .all(|n| n.ends_with(".jpg") && !n.contains("large"))
+        );
+        // The next metadata run fetches only the missing high-resolution copy.
+        mock.fail_large.store(0, Ordering::SeqCst);
+        sqlx::query("UPDATE tmdb_jobs SET completed_at=NULL,next_attempt_at=0")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        assert!(run_once(&state).await.unwrap());
+        let backdrop: String = sqlx::query_scalar("SELECT backdrop_path FROM shows")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert!(metadata::large_variant(std::path::Path::new(&backdrop)).is_file());
         server.abort();
     }
     #[tokio::test]
@@ -700,6 +872,23 @@ mod tests {
             .unwrap();
         assert_eq!(title, "NFO title");
         server.abort();
+    }
+    #[tokio::test]
+    async fn a_busy_worker_does_not_starve_a_person() {
+        let client = std::sync::Arc::new(TmdbClient::new().unwrap());
+        let busy = client.clone();
+        let worker = tokio::spawn(async move {
+            loop {
+                busy.acquire().await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(1), client.acquire())
+                .await
+                .expect("the queue is fair");
+        }
+        worker.abort();
     }
     #[tokio::test]
     async fn token_bucket_bounds_bursts_and_honors_429_cooldown() {

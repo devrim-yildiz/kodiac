@@ -3,8 +3,14 @@
 pub mod accounts;
 pub mod aether;
 pub mod curation;
+pub mod devices;
 pub mod hierarchy;
+pub mod home;
 pub mod immersion;
+pub mod matching;
+pub mod party;
+pub(crate) mod recommend;
+pub mod scenes;
 pub mod settings;
 use crate::{
     AppState,
@@ -28,7 +34,12 @@ pub fn router() -> Router<AppState> {
         .merge(hierarchy::router())
         .merge(settings::router())
         .merge(curation::router())
+        .merge(devices::router())
+        .merge(party::router())
+        .merge(home::router())
+        .merge(scenes::router())
         .merge(immersion::router())
+        .merge(matching::router())
         .merge(aether::router())
         .route(
             "/api/v1/videos/{id}/subtitles/{index}",
@@ -162,7 +173,16 @@ pub async fn save_progress(state: &AppState, user: &User, progress: Progress) ->
         item.runtime_seconds
             .is_some_and(|n| n > 0.0 && progress.position_ticks as f64 >= n * 10_000_000.0 * 0.95)
     });
-    let mut tx = state.pool.begin().await?;
+    // This reads before it writes. Without the write lock from the start, a save from another
+    // connection in between would make this one fail instead of wait.
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    home::record_watch_time(
+        &mut tx,
+        &profile_id,
+        &progress.item_id,
+        progress.position_ticks,
+    )
+    .await?;
     // Default-profile writes remain visible to legacy browser/Jellyfin clients.
     sqlx::query("INSERT INTO playback_sessions(id,user_id,media_item_id,position_ticks,is_paused,stopped) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM profiles WHERE id=? AND is_default=1) ON CONFLICT(user_id,media_item_id) DO UPDATE SET position_ticks=excluded.position_ticks,is_paused=excluded.is_paused,stopped=excluded.stopped,updated_at=unixepoch()")
         .bind(uuid::Uuid::new_v4().simple().to_string()).bind(&user.id).bind(&progress.item_id).bind(progress.position_ticks).bind(progress.is_paused).bind(progress.stopped).bind(&profile_id).execute(&mut *tx).await?;

@@ -38,7 +38,7 @@ pub enum AppError {
     #[error("server busy; retry later")]
     Busy,
     /// Media initialization or supervised processing failed.
-    #[error("media pipeline failed or timed out")]
+    #[error("This video could not be prepared. The file may be damaged or empty.")]
     Pipeline,
     /// Internal failure logged server-side and hidden from clients.
     #[error(transparent)]

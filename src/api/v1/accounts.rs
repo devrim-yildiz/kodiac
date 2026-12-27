@@ -5,10 +5,6 @@ use crate::{
     auth::User,
     error::{AppError, Result},
 };
-use argon2::{
-    Argon2, PasswordHasher,
-    password_hash::{SaltString, rand_core::OsRng},
-};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
@@ -27,6 +23,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/users", get(users).post(create))
         .route("/api/v1/users/{id}/role", axum::routing::put(role))
+        .route("/api/v1/users/{id}", axum::routing::delete(remove))
+        .route("/api/v1/me/password", axum::routing::put(change_password))
+        .route("/api/v1/me/sessions", get(sessions).delete(end_sessions))
+        .route("/api/v1/backups", get(backups).post(back_up))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -59,9 +59,16 @@ pub async fn load(s: &AppState, user: &User) -> Result<Preferences> {
             .get("subtitle_mode")
             .cloned()
             .unwrap_or("off".into()),
-        home_sections: ["continue", "collections", "recommended", "top"]
-            .map(str::to_owned)
-            .to_vec(),
+        home_sections: [
+            "continue",
+            "mylist",
+            "topten",
+            "recommended",
+            "recent",
+            "collections",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
     })
 }
 async fn preferences(
@@ -77,7 +84,7 @@ async fn save_preferences(
 ) -> Result<Json<Preferences>> {
     if !["eng", "deu", "fra", "spa", "jpn", "ita"].contains(&p.audio_language_preference.as_str())
         || !["off", "forced", "always"].contains(&p.subtitle_mode.as_str())
-        || p.home_sections.len() > 6
+        || p.home_sections.len() > 8
         || p.home_sections.iter().enumerate().any(|(i, k)| {
             ![
                 "continue",
@@ -86,6 +93,8 @@ async fn save_preferences(
                 "top",
                 "series",
                 "recent",
+                "mylist",
+                "topten",
             ]
             .contains(&k.as_str())
                 || p.home_sections[..i].contains(k)
@@ -131,21 +140,7 @@ async fn create(
             "Use a username of 1–80 characters and a password of at least 12 characters (maximum 1 KB)".into(),
         ));
     }
-    let permit = s
-        .login_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| AppError::Busy)?;
-    let hash = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        Argon2::default()
-            .hash_password(input.password.as_bytes(), &SaltString::generate(&mut OsRng))
-            .map(|h| h.to_string())
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.into()))?
-    .map_err(AppError::Internal)?;
+    let hash = crate::auth::hash_password(&s, input.password).await?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO users(id,username,password_hash,is_admin) VALUES(?,?,?,?)")
         .bind(&id)
@@ -192,4 +187,100 @@ async fn role(
         ));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+async fn remove(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    settings::admin(&s, &u).await?;
+    // Whoever deletes accounts keeps their own, so an administrator always remains.
+    if id == u.id {
+        return Err(AppError::BadRequest(
+            "You cannot delete your own account".into(),
+        ));
+    }
+    let gone = sqlx::query("DELETE FROM users WHERE id=?")
+        .bind(id)
+        .execute(&s.pool)
+        .await?;
+    if gone.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct NewPassword {
+    current: String,
+    new: String,
+}
+async fn change_password(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(token): Extension<crate::auth::TokenHash>,
+    Json(input): Json<NewPassword>,
+) -> Result<StatusCode> {
+    if input.new.chars().count() < 12 || input.new.len() > 1024 {
+        return Err(AppError::BadRequest(
+            "Use a new password of at least 12 characters (maximum 1 KB)".into(),
+        ));
+    }
+    crate::auth::authenticate(
+        &s,
+        crate::auth::Credentials {
+            username: u.username,
+            password: input.current,
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        // 401 would sign this browser out over a typing mistake.
+        AppError::Unauthorized => AppError::BadRequest("The current password is wrong".into()),
+        e => e,
+    })?;
+    let hash = crate::auth::hash_password(&s, input.new).await?;
+    let mut tx = s.pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("UPDATE users SET password_hash=? WHERE id=?")
+        .bind(hash)
+        .bind(&u.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM auth_tokens WHERE user_id=? AND token_hash<>?")
+        .bind(&u.id)
+        .bind(token.0)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn sessions(State(s): State<AppState>, Extension(u): Extension<User>) -> Result<Json<Value>> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_tokens WHERE user_id=? AND expires_at>unixepoch()",
+    )
+    .bind(u.id)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok(Json(json!({"count":count})))
+}
+/// Sign out every other browser and app of this account.
+async fn end_sessions(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(token): Extension<crate::auth::TokenHash>,
+) -> Result<StatusCode> {
+    sqlx::query("DELETE FROM auth_tokens WHERE user_id=? AND token_hash<>?")
+        .bind(u.id)
+        .bind(token.0)
+        .execute(&s.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn backups(State(s): State<AppState>, Extension(u): Extension<User>) -> Result<Json<Value>> {
+    settings::admin(&s, &u).await?;
+    Ok(Json(json!({"items":crate::backup::list(&s).await})))
+}
+async fn back_up(State(s): State<AppState>, Extension(u): Extension<User>) -> Result<Json<Value>> {
+    settings::admin(&s, &u).await?;
+    crate::backup::create(&s).await?;
+    Ok(Json(json!({"items":crate::backup::list(&s).await})))
 }

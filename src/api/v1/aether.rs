@@ -309,6 +309,12 @@ async fn library_hints(
         sqlx::query_as("SELECT status,count(*) FROM artwork_palettes GROUP BY status")
             .fetch_all(&state.pool)
             .await?;
+    // A copy that broke off leaves a file with a name and nothing in it.
+    let empty: Vec<(String, String, Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT id,title,series_name,season,episode FROM media_items WHERE available=1 AND size_bytes=0 ORDER BY series_name,season,episode,title LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
     let object = |rows: Vec<(String, i64)>| -> Value {
         rows.into_iter()
             .map(|(k, v)| (k, json!(v)))
@@ -318,6 +324,7 @@ async fn library_hints(
     Ok(Json(json!({
         "container": {"counts": object(counts), "pending": pending,
             "items": items.into_iter().map(|(id,title,kind,status,detail)| json!({"id":id,"title":title,"kind":kind,"status":status,"detail":detail})).collect::<Vec<_>>()},
+        "empty": empty.into_iter().map(|(id,title,series,season,episode)| json!({"id":id,"title":title,"series":series,"season":season,"episode":episode})).collect::<Vec<_>>(),
         "subtitles": {"roles": object(roles), "pending": subtitle_pending},
         "artwork": object(palettes),
     })))

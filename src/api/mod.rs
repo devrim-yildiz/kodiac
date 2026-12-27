@@ -3,6 +3,11 @@
 pub mod jellyfin;
 pub mod v1;
 use axum::{extract::Request, middleware::Next, response::Response};
+/// Reading a whole film on a network disk for its subtitles takes minutes; all else is quick.
+fn budget(path: &str) -> std::time::Duration {
+    let subtitles = path.to_ascii_lowercase().contains("/subtitles/");
+    std::time::Duration::from_secs(if subtitles { 900 } else { 15 })
+}
 /// Bound response initialization and log a query-free request ID, status and latency.
 pub async fn request_diagnostics(req: Request, next: Next) -> Response {
     use axum::{http::StatusCode, response::IntoResponse};
@@ -12,7 +17,7 @@ pub async fn request_diagnostics(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let started = std::time::Instant::now();
     let mut response = match tokio::time::timeout(
-        std::time::Duration::from_secs(15),
+        budget(&path),
         next.run(req)
             .instrument(tracing::info_span!("request",request_id=%id)),
     )
@@ -48,4 +53,18 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
         .entry("cache-control")
         .or_insert("no-store".parse().unwrap());
     response
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn subtitles_may_take_as_long_as_reading_the_film() {
+        for path in [
+            "/api/v1/videos/a/subtitles/2.vtt",
+            "/Videos/a/b/Subtitles/2/0/Stream.vtt",
+        ] {
+            assert_eq!(super::budget(path).as_secs(), 900);
+        }
+        assert_eq!(super::budget("/api/v1/items/a").as_secs(), 15);
+    }
 }

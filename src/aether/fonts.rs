@@ -314,10 +314,16 @@ mod tests {
             std::fs::create_dir(&path).unwrap();
             std::fs::write(path.join("0.ttf"), vec![0u8; bytes]).unwrap();
             let time = std::time::SystemTime::now() - Duration::from_secs(age);
-            std::fs::File::open(&path)
-                .unwrap()
-                .set_modified(time)
-                .unwrap();
+            let mut options = std::fs::OpenOptions::new();
+            #[cfg(unix)]
+            options.read(true);
+            #[cfg(windows)]
+            {
+                // Directories open only with FILE_FLAG_BACKUP_SEMANTICS.
+                use std::os::windows::fs::OpenOptionsExt;
+                options.write(true).custom_flags(0x0200_0000);
+            }
+            options.open(&path).unwrap().set_modified(time).unwrap();
             path
         };
         let (old, mid, new) = (

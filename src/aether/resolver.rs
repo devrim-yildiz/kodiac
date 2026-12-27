@@ -110,7 +110,7 @@ pub struct SubtitleTrack {
     pub title: String,
     /// Codec name.
     pub codec: String,
-    /// Whether the browser can render it (text codec).
+    /// Whether the browser can render it.
     pub text: bool,
     /// Classified role.
     pub role: Role,
@@ -365,7 +365,8 @@ pub async fn subtitle_tracks(pool: &SqlitePool, item: &MediaItem) -> Result<Vec<
             let fallback = classify::classify(&meta, None, 0);
             SubtitleTrack {
                 index,
-                text: crate::streaming::subtitles::is_text(&codec),
+                text: crate::streaming::subtitles::is_text(&codec)
+                    || crate::streaming::subtitles::is_drawable(&codec),
                 codec,
                 role: row.map_or(fallback.role, |r| Role::parse(&r.1)),
                 decided_by: row.map_or(fallback.decided_by, |r| match r.2.as_str() {

@@ -8,6 +8,7 @@
 //! Directory walking is sequential and does not implement gitignore-style rules.
 
 pub mod frames;
+pub mod logos;
 pub mod metadata;
 pub mod nfo;
 pub mod scene;
@@ -527,17 +528,35 @@ async fn index(
     } else {
         metadata.title
     };
+    // Some files carry their own release name as title.
+    let title = if !title.contains(' ') && title.matches('.').count() >= 2 {
+        title.replace('.', " ").trim().to_owned()
+    } else {
+        title
+    };
     let runtime = duration.or(metadata
         .runtime
         .filter(|n| n.is_finite() && *n >= 0.0)
         .map(|n| n * 60.0));
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let chosen: Option<(String, Option<i64>)> = sqlx::query_as("SELECT c.title,c.year FROM chosen_titles c JOIN media_items i ON i.id=c.item_id WHERE i.path=?")
+        .bind(path_text).fetch_optional(&mut *tx).await?;
+    let (title, year) = match chosen {
+        Some((title, year)) => (title, year.or(metadata.year)),
+        None => (title, metadata.year),
+    };
+    // A season released under its own name belongs to the series it was recognized as.
+    let series: Option<String> = match &metadata.showtitle {
+        Some(name) => sqlx::query_scalar("SELECT series_name FROM series_aliases WHERE library_id=? AND identity_name=lower(trim(?))")
+            .bind(library).bind(name).fetch_optional(&mut *tx).await?,
+        None => None,
+    };
     let previous_collections: Vec<String> = sqlx::query_scalar("SELECT cm.collection_id FROM collection_movies cm JOIN media_items i ON i.id=cm.movie_id WHERE i.path=?")
         .bind(path_text).fetch_all(&mut *tx).await?;
-    sqlx::query("INSERT INTO media_items(id,library_id,path,kind,title,plot,year,runtime_seconds,series_name,season,episode,poster_path,container,video_codec,audio_codec,streams_json,size_bytes,modified_ns,scan_generation,local_metadata,probe_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,2) ON CONFLICT(path) DO UPDATE SET library_id=excluded.library_id,kind=excluded.kind,title=CASE WHEN excluded.local_metadata=1 OR media_items.modified_ns<>excluded.modified_ns OR media_items.kind<>excluded.kind OR COALESCE(media_items.series_name,'')<>COALESCE(excluded.series_name,'') THEN excluded.title ELSE media_items.title END,plot=CASE WHEN excluded.local_metadata=1 OR media_items.modified_ns<>excluded.modified_ns THEN excluded.plot ELSE media_items.plot END,year=COALESCE(excluded.year,media_items.year),runtime_seconds=excluded.runtime_seconds,series_name=excluded.series_name,season=excluded.season,episode=excluded.episode,poster_path=COALESCE(excluded.poster_path,media_items.poster_path),container=excluded.container,video_codec=excluded.video_codec,audio_codec=excluded.audio_codec,streams_json=excluded.streams_json,size_bytes=excluded.size_bytes,modified_ns=excluded.modified_ns,scan_generation=excluded.scan_generation,available=1,local_metadata=excluded.local_metadata,probe_version=2")
+    sqlx::query("INSERT INTO media_items(id,library_id,path,kind,title,plot,year,runtime_seconds,series_name,season,episode,poster_path,container,video_codec,audio_codec,streams_json,size_bytes,modified_ns,scan_generation,local_metadata,probe_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,2) ON CONFLICT(path) DO UPDATE SET library_id=excluded.library_id,kind=excluded.kind,title=CASE WHEN excluded.local_metadata=1 OR media_items.modified_ns<>excluded.modified_ns OR media_items.kind<>excluded.kind OR COALESCE(media_items.series_name,'')<>COALESCE(excluded.series_name,'') THEN excluded.title ELSE media_items.title END,plot=CASE WHEN (excluded.local_metadata=1 AND excluded.plot<>'') OR media_items.modified_ns<>excluded.modified_ns THEN excluded.plot ELSE media_items.plot END,year=COALESCE(excluded.year,media_items.year),runtime_seconds=excluded.runtime_seconds,series_name=excluded.series_name,season=excluded.season,episode=excluded.episode,poster_path=COALESCE(excluded.poster_path,media_items.poster_path),container=excluded.container,video_codec=excluded.video_codec,audio_codec=excluded.audio_codec,streams_json=excluded.streams_json,size_bytes=excluded.size_bytes,modified_ns=excluded.modified_ns,scan_generation=excluded.scan_generation,available=1,local_metadata=excluded.local_metadata,probe_version=2")
         .bind(uuid::Uuid::new_v4().simple().to_string()).bind(library).bind(path_text)
         .bind(if metadata.episode.is_some() || metadata.showtitle.is_some() { "episode" } else { "movie" })
-        .bind(title).bind(metadata.plot).bind(metadata.year).bind(runtime).bind(metadata.showtitle).bind(metadata.season).bind(metadata.episode)
+        .bind(title).bind(metadata.plot).bind(year).bind(runtime).bind(series.or(metadata.showtitle)).bind(metadata.season).bind(metadata.episode)
         .bind(poster).bind(extension).bind(codec("video")).bind(codec("audio")).bind(streams.to_string()).bind(size).bind(modified).bind(generation).bind(has_nfo).execute(&mut *tx).await?;
     sqlx::query("UPDATE media_items SET backdrop_path=COALESCE(?,backdrop_path) WHERE path=?")
         .bind(backdrop)

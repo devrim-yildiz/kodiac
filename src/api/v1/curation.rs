@@ -1,5 +1,6 @@
 //! Profile-scoped shelves, recommendations and a grouped fuzzy library index.
 use super::hierarchy::{ProfileQuery, resolve_profile};
+use super::recommend;
 use crate::{
     AppState,
     auth::User,
@@ -12,123 +13,160 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 /// Build home shelves, search and person-detail routes.
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/hub/home", get(home))
+        .route("/api/v1/items/{id}/similar", get(similar))
         .route("/api/v1/search", get(search))
         .route("/api/v1/people/{name}", get(person))
+        .route("/api/v1/people/{name}/photo", get(photo))
+        .route("/api/v1/logos", get(logos))
+        .route("/api/v1/logos/{id}", get(logo))
         .route("/api/v1/collections/{id}", get(collection))
+        .route("/api/v1/collections/{id}/missing", get(missing))
         .route(
             "/api/v1/movies/{id}/collection",
             axum::routing::post(assign_collection),
         )
 }
-const PROJECTION: &str = "json_object('is_anime',json(CASE WHEN COALESCE((SELECT i.is_anime FROM media_items i WHERE i.id=t.id),(SELECT max(ai.is_anime) FROM episodes ae JOIN seasons ase ON ase.id=ae.season_id JOIN media_items ai ON ai.id=ae.id WHERE ase.show_id=t.id AND ai.available=1),0)=1 THEN 'true' ELSE 'false' END),'episode_end',(SELECT i.episode_end FROM media_items i WHERE i.id=t.id),'episode_label',(SELECT i.episode_label FROM media_items i WHERE i.id=t.id),'id',t.id,'kind',t.kind,'title',t.title,'overview',t.overview,'year',t.year,'rating',t.rating,'stream_facts',json(t.streams_json),'runtime_seconds',t.runtime_seconds,'poster_url',t.poster_url,'backdrop_url',t.backdrop_url,'genres',json(t.genres_json),'show_id',t.show_id,'show_title',t.show_title,'season_id',t.season_id,'season_number',t.season_number,'episode_number',t.episode_number,'season_count',t.season_count,'episode_count',t.episode_count)";
-/// Project catalog titles using an internal SQL predicate and one bound argument.
+/// Titles whose lettering is available; clients ask once and keep the set.
+async fn logos(State(s): State<AppState>) -> Result<Json<Value>> {
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT title_id FROM title_logos WHERE logo_path IS NOT NULL")
+            .fetch_all(&s.pool)
+            .await?;
+    Ok(Json(json!({"items":ids})))
+}
+async fn logo(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+    method: axum::http::Method,
+) -> Result<axum::response::Response> {
+    let sql = "SELECT logo_path FROM title_logos WHERE title_id=?";
+    stored_picture(&s, sql, id, &headers, &method).await
+}
+async fn photo(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
+    method: axum::http::Method,
+) -> Result<axum::response::Response> {
+    let sql = "SELECT photo_path FROM people WHERE name=? COLLATE NOCASE";
+    stored_picture(&s, sql, name, &headers, &method).await
+}
+async fn stored_picture(
+    s: &AppState,
+    sql: &'static str,
+    key: String,
+    headers: &axum::http::HeaderMap,
+    method: &axum::http::Method,
+) -> Result<axum::response::Response> {
+    let path = sqlx::query_scalar::<_, Option<String>>(sql)
+        .bind(key)
+        .fetch_optional(&s.pool)
+        .await?
+        .flatten()
+        .ok_or(AppError::NotFound)?;
+    crate::streaming::artwork_file(s, &path, headers, method).await
+}
+/// Columns a title filter may use: `id`, `kind`, `title`, `year`, `rating`, `runtime_seconds`,
+/// `created_at` and `show_id`. Free of JSON, so thousands of rows filter in a few milliseconds.
+const KEYS: &str = "SELECT i.id,i.kind,i.title,i.year,i.rating,i.runtime_seconds,i.added_at AS created_at,NULL AS show_id FROM media_items i WHERE i.available=1 UNION ALL SELECT s.id,'show',s.title,s.year,round(avg(i.rating),1),NULL,max(i.added_at),s.id FROM shows s JOIN seasons se ON se.show_id=s.id JOIN episodes e ON e.season_id=se.id JOIN media_items i ON i.id=e.id AND i.available=1 GROUP BY s.id";
+const MEDIA: &str = "SELECT i.id,i.streams_json,json_object('is_anime',json(CASE WHEN i.is_anime=1 THEN 'true' ELSE 'false' END),'episode_end',i.episode_end,'episode_label',i.episode_label,'id',i.id,'kind',i.kind,'title',i.title,'overview',i.plot,'year',i.year,'rating',i.rating,'runtime_seconds',i.runtime_seconds,'trailer_key',i.trailer_key,'poster_url','/api/v1/items/'||i.id||'/poster','backdrop_url','/api/v1/items/'||i.id||'/backdrop','genres',json(COALESCE(m.genres_json,s.genres_json,'[]')),'show_id',s.id,'show_title',s.title,'season_id',se.id,'season_number',i.season,'episode_number',i.episode,'season_count',0,'episode_count',0) FROM json_each(?) j JOIN media_items i ON i.id=j.value AND i.available=1 LEFT JOIN movies m ON m.id=i.id LEFT JOIN episodes e ON e.id=i.id LEFT JOIN seasons se ON se.id=e.season_id LEFT JOIN shows s ON s.id=se.show_id";
+const SHOWS: &str = "SELECT s.id,min(i.streams_json),json_object('is_anime',json(CASE WHEN max(i.is_anime)=1 THEN 'true' ELSE 'false' END),'episode_end',NULL,'episode_label',NULL,'id',s.id,'kind','show','title',s.title,'overview',s.overview,'year',s.year,'rating',round(avg(i.rating),1),'runtime_seconds',NULL,'trailer_key',max(i.trailer_key),'poster_url','/api/v1/shows/'||s.id||'/images/poster','backdrop_url','/api/v1/shows/'||s.id||'/images/backdrop','genres',json(s.genres_json),'show_id',s.id,'show_title',s.title,'season_id',NULL,'season_number',NULL,'episode_number',NULL,'season_count',count(DISTINCT se.id),'episode_count',count(e.id)) FROM json_each(?) j JOIN shows s ON s.id=j.value JOIN seasons se ON se.show_id=s.id JOIN episodes e ON e.season_id=se.id JOIN media_items i ON i.id=e.id AND i.available=1 GROUP BY s.id";
+
+fn quality(streams: &str) -> Vec<&'static str> {
+    let streams: Vec<Value> = serde_json::from_str(streams).unwrap_or_default();
+    let mut quality = Vec::new();
+    for stream in &streams {
+        if stream["codec_type"] == "video" {
+            if stream["width"].as_i64().unwrap_or(0) >= 3840 {
+                quality.push("4K UHD");
+            }
+            if stream["color_transfer"] == "smpte2084" {
+                quality.push("HDR10");
+            }
+            if stream["side_data_list"]
+                .as_array()
+                .is_some_and(|d| d.iter().any(|d| d["dv_profile"].is_number()))
+            {
+                quality.push("DOLBY VISION");
+            }
+        }
+        if stream["codec_type"] == "audio"
+            && stream["profile"]
+                .as_str()
+                .is_some_and(|p| p.contains("Atmos"))
+        {
+            quality.push("DOLBY ATMOS");
+        }
+    }
+    quality.dedup();
+    quality
+}
+
+/// Select title ids using an internal SQL predicate and one bound argument.
 ///
 /// The filter is trusted SQL supplied by server code; never pass user input as the predicate.
-pub async fn titles(s: &AppState, filter: &str, arg: &str) -> Result<Vec<Value>> {
-    let rows: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT {PROJECTION} FROM cinematic_titles t WHERE {filter}"
+pub async fn title_ids(s: &AppState, filter: &str, arg: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(&format!(
+        "WITH t AS ({KEYS}) SELECT id FROM t WHERE {filter}"
     ))
     .bind(arg)
     .fetch_all(&s.pool)
-    .await?;
-    let mut titles = rows
-        .iter()
-        .map(|r| {
+    .await?)
+}
+/// Project catalog titles selected by [`title_ids`], in the same order.
+pub async fn titles(s: &AppState, filter: &str, arg: &str) -> Result<Vec<Value>> {
+    let ids = title_ids(s, filter, arg).await?;
+    titles_in_order(s, &ids).await
+}
+/// Project the given title ids in order; unavailable ids simply drop out.
+pub async fn titles_in_order(s: &AppState, ids: &[String]) -> Result<Vec<Value>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let wanted = json!(ids).to_string();
+    let mut found: std::collections::HashMap<String, Value> = Default::default();
+    for sql in [MEDIA, SHOWS] {
+        if found.len() == ids.len() {
+            break;
+        }
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as(sql).bind(&wanted).fetch_all(&s.pool).await?;
+        for (id, streams, title) in rows {
             let mut title: Value =
-                serde_json::from_str(r).map_err(|e| AppError::Internal(e.into()))?;
-            let streams = title
-                .as_object_mut()
-                .unwrap()
-                .remove("stream_facts")
-                .unwrap_or(json!([]));
-            let mut quality = Vec::new();
-            if let Some(rows) = streams.as_array() {
-                for stream in rows {
-                    if stream["codec_type"] == "video" {
-                        if stream["width"].as_i64().unwrap_or(0) >= 3840 {
-                            quality.push("4K UHD");
-                        }
-                        if stream["color_transfer"] == "smpte2084" {
-                            quality.push("HDR10");
-                        }
-                        if stream["side_data_list"]
-                            .as_array()
-                            .is_some_and(|d| d.iter().any(|d| d["dv_profile"].is_number()))
-                        {
-                            quality.push("DOLBY VISION");
-                        }
-                    }
-                    if stream["codec_type"] == "audio"
-                        && stream["profile"]
-                            .as_str()
-                            .is_some_and(|p| p.contains("Atmos"))
-                    {
-                        quality.push("DOLBY ATMOS");
-                    }
-                }
-            }
-            title["quality"] = json!(quality);
-            Ok(title)
-        })
-        .collect::<Result<Vec<Value>>>()?;
+                serde_json::from_str(&title).map_err(|e| AppError::Internal(e.into()))?;
+            title["quality"] = json!(quality(&streams));
+            found.insert(id, title);
+        }
+    }
+    let mut titles: Vec<Value> = ids.iter().filter_map(|id| found.get(id).cloned()).collect();
     crate::aether::artwork::attach(s, &mut titles).await?;
     Ok(titles)
 }
-async fn home(
+async fn similar(
     State(s): State<AppState>,
     Extension(u): Extension<User>,
+    Path(id): Path<String>,
     Query(q): Query<ProfileQuery>,
 ) -> Result<Json<Value>> {
     let p = resolve_profile(&s.pool, &u, q.profile_id.as_deref()).await?;
-    let recent = titles(
-        &s,
-        "?='' AND kind<>'show' ORDER BY created_at DESC,id LIMIT 20",
-        "",
+    // An episode stands for its show.
+    let source: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT CASE WHEN kind='episode' THEN show_id ELSE id END FROM cinematic_titles WHERE id=?",
     )
+    .bind(&id)
+    .fetch_optional(&s.pool)
     .await?;
-    let top = titles(
-        &s,
-        "?='' AND kind<>'episode' AND rating IS NOT NULL ORDER BY rating DESC,id LIMIT 20",
-        "",
-    )
-    .await?;
-    let mut continued=titles(&s,"kind<>'show' AND id IN(SELECT media_item_id FROM playback_history WHERE profile_id=? AND completed=0 AND position_ticks>0 AND (t.runtime_seconds IS NULL OR position_ticks<t.runtime_seconds*9500000)) ORDER BY (SELECT updated_at FROM playback_history h WHERE h.profile_id=?1 AND h.media_item_id=t.id) DESC LIMIT 20",&p).await?;
-    let history: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT media_item_id,position_ticks FROM playback_history WHERE profile_id=?",
-    )
-    .bind(&p)
-    .fetch_all(&s.pool)
-    .await?;
-    for t in &mut continued {
-        t["position_ticks"] = json!(
-            history
-                .iter()
-                .find(|h| h.0 == t["id"].as_str().unwrap_or(""))
-                .map(|h| h.1)
-                .unwrap_or(0)
-        );
-    }
-    let trending=titles(&s,"kind='show' AND EXISTS(SELECT 1 FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN media_items i ON i.id=e.id WHERE se.show_id=t.id AND i.available=1 AND NOT EXISTS(SELECT 1 FROM playback_history h WHERE h.media_item_id=e.id AND h.profile_id=? AND h.completed=1)) ORDER BY created_at DESC LIMIT 20",&p).await?;
-    let last:Option<(String,String)>=sqlx::query_as("SELECT t.id,t.title FROM playback_history h JOIN cinematic_titles t ON t.id=h.media_item_id WHERE h.profile_id=? ORDER BY h.updated_at DESC LIMIT 1").bind(&p).fetch_optional(&s.pool).await?;
-    let recommendations = if let Some((id, _)) = &last {
-        titles(&s,"kind<>'episode' AND id<>? AND (EXISTS(SELECT 1 FROM json_each(t.genres_json) g JOIN cinematic_titles prev ON prev.id=?1 JOIN json_each(prev.genres_json) pg ON json_extract(g.value,'$.id')=json_extract(pg.value,'$.id')) OR id IN(SELECT cm.movie_id FROM collection_members cm JOIN collection_members prev ON prev.collection_id=cm.collection_id WHERE prev.movie_id=?1) OR id=(SELECT show_id FROM cinematic_titles WHERE id=?1)) ORDER BY rating DESC,created_at DESC LIMIT 20",id).await?
-    } else {
-        vec![]
-    };
-    let cols:Vec<(String,String)>=sqlx::query_as("SELECT id,title FROM collections WHERE id IN(SELECT id FROM collection_aliases WHERE id=collection_id) AND EXISTS(SELECT 1 FROM collection_members cm JOIN media_items i ON i.id=cm.movie_id WHERE cm.collection_id=collections.id AND i.available=1) ORDER BY title").fetch_all(&s.pool).await?;
-    let mut collections = Vec::new();
-    for (id, title) in cols {
-        let items=titles(&s,"kind='movie' AND id IN(SELECT movie_id FROM collection_members WHERE collection_id=?) ORDER BY year,title,id LIMIT 12",&id).await?;
-        let total:i64=sqlx::query_scalar("SELECT count(*) FROM collection_members cm JOIN cinematic_titles t ON t.id=cm.movie_id WHERE cm.collection_id=? AND t.kind='movie'").bind(&id).fetch_one(&s.pool).await?;
-        collections.push(json!({"id":id,"title":title,"items":items,"total":total}));
-    }
-    Ok(Json(
-        json!({"continue_watching":continued,"recently_added":recent,"top_rated":top,"collections":collections,"because_you_watched":recommendations,"because_title":last.map(|x|x.1),"trending_shows":trending}),
-    ))
+    let source = source.flatten().ok_or(AppError::NotFound)?;
+    let lib = s.cache.library(&s.pool).await?;
+    let seed = recommend::Seed::of(lib.get(&source).ok_or(AppError::NotFound)?);
+    let completed = recommend::completed(&recommend::plays(&s, &p).await?);
+    let ids = recommend::rank(&lib, &seed, &HashSet::from([source]), &completed, 12);
+    Ok(Json(json!({"items":titles_in_order(&s, &ids).await?})))
 }
 async fn collection(
     State(s): State<AppState>,
@@ -150,6 +188,55 @@ async fn collection(
         json!({"title":title,"items":titles(&s,&filter,&id).await?,"total":total}),
     ))
 }
+/// Films of a series that this library does not have, in the order of their release.
+fn absent(parts: &Value, owned: &[(Option<i64>, Option<i64>)]) -> Vec<Value> {
+    let mut films: Vec<(&str, &str)> = parts["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let date = p["release_date"].as_str().filter(|d| d.len() == 10)?;
+            let year = date[..4].parse::<i64>().ok()?;
+            // An unidentified file counts by its year; two parts of a series rarely share one.
+            let here = owned.iter().any(|(id, y)| match id {
+                Some(id) => p["id"].as_i64() == Some(*id),
+                None => *y == Some(year),
+            });
+            (!here).then_some((date, p["title"].as_str()?))
+        })
+        .collect();
+    films.sort_unstable();
+    films
+        .iter()
+        .map(|(date, title)| json!({"title":title,"date":date}))
+        .collect()
+}
+async fn missing(State(s): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>> {
+    let tmdb: Option<i64> = sqlx::query_scalar("SELECT c.tmdb_id FROM collections c JOIN collection_aliases a ON a.collection_id=c.id WHERE a.id=?")
+        .bind(&id)
+        .fetch_optional(&s.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let s = super::settings::effective(&s).await?;
+    let configured = s
+        .config
+        .tmdb_token
+        .as_deref()
+        .is_some_and(|t| !t.is_empty());
+    let Some(tmdb) = tmdb.filter(|_| configured) else {
+        return Ok(Json(json!({"items":[]})));
+    };
+    let owned: Vec<(Option<i64>, Option<i64>)> = sqlx::query_as("SELECT m.tmdb_id,m.year FROM collection_members cm JOIN collection_aliases a ON a.collection_id=cm.collection_id JOIN movies m ON m.id=cm.movie_id JOIN media_items i ON i.id=m.id AND i.available=1 WHERE a.id=?")
+        .bind(&id)
+        .fetch_all(&s.pool)
+        .await?;
+    // Nice to have: without an answer from TMDB the page simply says nothing about it.
+    let parts =
+        crate::scanner::metadata::get_within(&s, &format!("collection/{tmdb}"), &[], 604_800)
+            .await
+            .unwrap_or_default();
+    Ok(Json(json!({"items":absent(&parts, &owned)})))
+}
 #[derive(Deserialize)]
 struct CollectionInput {
     name: String,
@@ -167,7 +254,7 @@ async fn assign_collection(
             "Collection name must contain 1–120 characters".into(),
         ));
     }
-    let mut tx = s.pool.begin().await?;
+    let mut tx = s.pool.begin_with("BEGIN IMMEDIATE").await?;
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM movies WHERE id=?)")
         .bind(&id)
         .fetch_one(&mut *tx)
@@ -202,17 +289,26 @@ struct Search {
 /// Immutable search snapshot swapped under a short write lock.
 #[derive(Default)]
 pub struct SearchIndex {
-    ready: bool,
-    titles: Vec<(String, Value)>,
+    version: Option<i64>,
+    titles: Vec<(String, String)>,
+    episodes: Vec<(String, String)>,
     people: Vec<(String, String)>,
     franchises: Vec<(String, Value)>,
 }
-async fn build_index(s: &AppState) -> Result<SearchIndex> {
-    let titles = titles(s, "?='' AND kind<>'episode'", "")
-        .await?
-        .into_iter()
-        .map(|t| (t["title"].as_str().unwrap_or("").to_lowercase(), t))
-        .collect();
+async fn build_index(s: &AppState, version: i64) -> Result<SearchIndex> {
+    let folded = |rows: Vec<(String, String)>| {
+        rows.into_iter()
+            .map(|(id, title)| (title.to_lowercase(), id))
+            .collect()
+    };
+    let titles: Vec<(String, String)> = sqlx::query_as(&format!(
+        "WITH t AS ({KEYS}) SELECT id,title FROM t WHERE kind<>'episode' ORDER BY title,id"
+    ))
+    .fetch_all(&s.pool)
+    .await?;
+    let episodes: Vec<(String, String)> = sqlx::query_as("SELECT id,title FROM media_items WHERE available=1 AND kind='episode' ORDER BY series_name,season,episode,id")
+        .fetch_all(&s.pool)
+        .await?;
     let people: Vec<String> = sqlx::query_scalar("SELECT name FROM people ORDER BY name")
         .fetch_all(&s.pool)
         .await?;
@@ -221,14 +317,26 @@ async fn build_index(s: &AppState) -> Result<SearchIndex> {
             .fetch_all(&s.pool)
             .await?;
     Ok(SearchIndex {
-        ready: true,
-        titles,
+        version: Some(version),
+        titles: folded(titles),
+        episodes: folded(episodes),
         people: people.into_iter().map(|n| (n.to_lowercase(), n)).collect(),
         franchises: franchises
             .into_iter()
             .map(|(id, title)| (title.to_lowercase(), json!({"id":id,"title":title})))
             .collect(),
     })
+}
+/// Rebuild the search snapshot only if the catalog changed since it was built.
+async fn refresh_index(s: &AppState) -> Result<std::sync::Arc<SearchIndex>> {
+    let version = crate::cache::versions(&s.pool).await?.catalog;
+    let current = s.search_index.read().await.clone();
+    if current.version == Some(version) {
+        return Ok(current);
+    }
+    let index = std::sync::Arc::new(build_index(s, version).await?);
+    *s.search_index.write().await = index.clone();
+    Ok(index)
 }
 fn score(text: &str, q: &str, query_chars: &[char]) -> Option<usize> {
     if let Some(n) = text.find(q) {
@@ -245,7 +353,7 @@ async fn search(State(s): State<AppState>, Query(q): Query<Search>) -> Result<Js
     let q = q.q.trim();
     if q.is_empty() {
         return Ok(Json(
-            json!({"titles":[],"franchises":[],"people":[],"elapsed_ms":0}),
+            json!({"titles":[],"episodes":[],"franchises":[],"people":[],"elapsed_ms":0}),
         ));
     }
     if q.len() > 100 {
@@ -254,9 +362,8 @@ async fn search(State(s): State<AppState>, Query(q): Query<Search>) -> Result<Js
         ));
     }
     let mut index = s.search_index.read().await.clone();
-    if !index.ready {
-        index = std::sync::Arc::new(build_index(&s).await?);
-        *s.search_index.write().await = index.clone();
+    if index.version.is_none() {
+        index = refresh_index(&s).await?;
     }
     let q = q.to_lowercase();
     let chars: Vec<char> = q.chars().collect();
@@ -266,7 +373,25 @@ async fn search(State(s): State<AppState>, Query(q): Query<Search>) -> Result<Js
         .filter_map(|(text, t)| score(text, &q, &chars).map(|n| (n, t)))
         .collect();
     matches.sort_by_key(|x| x.0);
-    let titles: Vec<_> = matches.into_iter().take(12).map(|x| x.1.clone()).collect();
+    // Scattered letters only count while nothing holds the words themselves.
+    if matches.first().is_some_and(|x| x.0 < 100) {
+        matches.retain(|x| x.0 < 100);
+    }
+    let ids: Vec<String> = matches.into_iter().take(24).map(|x| x.1.clone()).collect();
+    let titles = titles_in_order(&s, &ids).await?;
+    // Episode names only match literally: fuzzy hits over thousands of names are noise.
+    let ids: Vec<String> = if chars.len() < 3 {
+        vec![]
+    } else {
+        index
+            .episodes
+            .iter()
+            .filter(|(text, _)| text.contains(&q))
+            .take(12)
+            .map(|(_, id)| id.clone())
+            .collect()
+    };
+    let episodes = titles_in_order(&s, &ids).await?;
     let people: Vec<_> = index
         .people
         .iter()
@@ -282,7 +407,7 @@ async fn search(State(s): State<AppState>, Query(q): Query<Search>) -> Result<Js
         .map(|(_, v)| v.clone())
         .collect();
     Ok(Json(
-        json!({"titles":titles,"people":people,"franchises":franchises,"elapsed_ms":start.elapsed().as_secs_f64()*1000.0}),
+        json!({"titles":titles,"episodes":episodes,"people":people,"franchises":franchises,"elapsed_ms":start.elapsed().as_secs_f64()*1000.0}),
     ))
 }
 async fn person(State(s): State<AppState>, Path(name): Path<String>) -> Result<Json<Value>> {
@@ -318,16 +443,47 @@ async fn person(State(s): State<AppState>, Path(name): Path<String>) -> Result<J
     }
 
     let items=titles(&s,"kind<>'episode' AND (id IN(SELECT item_id FROM item_people WHERE name=? COLLATE NOCASE) OR id IN(SELECT se.show_id FROM item_people ip JOIN episodes e ON e.id=ip.item_id JOIN seasons se ON se.id=e.season_id WHERE ip.name=?1 COLLATE NOCASE)) ORDER BY year DESC",&name).await?;
-    Ok(Json(json!({"name":name,"bio":bio,"items":items})))
+    let photo: bool =
+        sqlx::query_scalar("SELECT photo_path IS NOT NULL FROM people WHERE name=? COLLATE NOCASE")
+            .bind(&name)
+            .fetch_one(&s.pool)
+            .await?;
+    Ok(Json(
+        json!({"name":name,"bio":bio,"photo":photo,"items":items}),
+    ))
 }
 
-/// Refresh outside the search lock so warm searches never wait for catalog SQL.
+/// Keep the snapshot current. An idle library costs one small counter query per tick.
 pub async fn run_index(s: AppState) {
+    // Probing GPU encoders takes seconds; do it before somebody presses play.
+    let probe = s.clone();
+    tokio::spawn(async move { crate::streaming::hardware::capabilities(&probe).await });
     loop {
-        let result = tokio::select! {_=s.shutdown.cancelled()=>break,r=build_index(&s)=>r};
-        if let Ok(items) = result {
-            *s.search_index.write().await = std::sync::Arc::new(items);
+        if let Err(error) = tokio::select! {_=s.shutdown.cancelled()=>break,r=refresh_index(&s)=>r}
+        {
+            tracing::warn!(%error, "search index not refreshed");
         }
-        tokio::select! {_=s.shutdown.cancelled()=>break,_=tokio::time::sleep(std::time::Duration::from_secs(25))=>{}}
+        tokio::select! {_=s.shutdown.cancelled()=>break,_=tokio::time::sleep(std::time::Duration::from_secs(20))=>{}}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    #[test]
+    fn a_film_series_knows_which_parts_are_absent() {
+        let parts = json!({"parts":[
+            {"id":3,"title":"Three","release_date":"2003-05-01"},
+            {"id":1,"title":"One","release_date":"2001-05-01"},
+            {"id":2,"title":"Two","release_date":"2002-05-01"},
+            {"id":9,"title":"Announced","release_date":""},
+            {"id":4,"title":"Four","release_date":"2099-05-01"}]});
+        let absent = super::absent(&parts, &[(Some(1), None), (None, Some(2002))]);
+        let names: Vec<_> = absent
+            .iter()
+            .map(|a| a["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Three", "Four"]);
+        assert!(super::absent(&json!(null), &[]).is_empty());
     }
 }

@@ -43,6 +43,25 @@ pub struct StreamQuery {
     pub direct: Option<bool>,
     /// Night mode: process the audio for dialogue and lower dynamic range; video is never re-encoded for it.
     pub night: Option<bool>,
+    /// Transcode height cap from the client; may only lower the server limit.
+    pub max_height: Option<u32>,
+}
+/// Artwork options; `size=large` prefers the high-resolution copy when one is cached.
+#[derive(Deserialize)]
+pub struct ArtworkQuery {
+    size: Option<String>,
+    #[serde(rename = "MaxWidth", alias = "FillWidth", alias = "Width")]
+    width: Option<String>,
+}
+impl ArtworkQuery {
+    /// Kodiac names a size; Jellyfin apps say how wide the picture is shown.
+    pub fn wanted(&self) -> Option<&str> {
+        let narrow = |w: &String| w.parse().is_ok_and(|w: u32| w <= SMALL_WIDTH);
+        match &self.width {
+            Some(width) if narrow(width) => Some("small"),
+            _ => self.size.as_deref(),
+        }
+    }
 }
 /// The DB is an index, never permission to read outside the configured media root.
 pub async fn safe_path(state: &AppState, path: &str) -> Result<PathBuf> {
@@ -67,6 +86,12 @@ pub async fn stream(
         .unwrap_or_else(|| query.start_ticks.unwrap_or(0) as f64 / 10_000_000.0);
     if !start.is_finite() || !(0.0..=604800.0).contains(&start) {
         return Err(AppError::BadRequest("invalid start time".into()));
+    }
+    if query
+        .max_height
+        .is_some_and(|h| ![2160, 1440, 1080, 720, 480].contains(&h))
+    {
+        return Err(AppError::BadRequest("invalid max_height".into()));
     }
     let raw: Vec<serde_json::Value> = serde_json::from_str(&item.streams_json).unwrap_or_default();
     let audio: Vec<_> = raw.iter().filter(|s| s["codec_type"] == "audio").collect();
@@ -149,6 +174,7 @@ pub async fn stream(
                 start,
                 audio_index,
                 night_filter,
+                query.max_height,
             )
             .await
         }
@@ -161,31 +187,39 @@ pub async fn stream(
 pub async fn poster(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<ArtworkQuery>,
     headers: HeaderMap,
     method: Method,
 ) -> Result<Response> {
-    artwork(&state, &id, false, &headers, &method).await
+    artwork(&state, &id, false, query.wanted(), &headers, &method).await
 }
 /// Serve local or cached backdrop artwork for a media or virtual catalog item.
 pub async fn backdrop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<ArtworkQuery>,
     headers: HeaderMap,
     method: Method,
 ) -> Result<Response> {
-    artwork(&state, &id, true, &headers, &method).await
+    artwork(&state, &id, true, query.wanted(), &headers, &method).await
 }
 async fn artwork(
     state: &AppState,
     id: &str,
     backdrop: bool,
+    size: Option<&str>,
     headers: &HeaderMap,
     method: &Method,
 ) -> Result<Response> {
     let item = match db::item(&state.pool, id).await {
         Ok(item) => item,
         Err(AppError::NotFound) => {
-            crate::api::jellyfin::navigation::representative(state, id).await?
+            match crate::api::jellyfin::navigation::representative(state, id).await {
+                Err(AppError::NotFound) if !backdrop => {
+                    return crate::api::jellyfin::extra::portrait(state, id, headers, method).await;
+                }
+                found => found?,
+            }
         }
         Err(e) => return Err(e),
     };
@@ -208,6 +242,10 @@ async fn artwork(
     } else {
         original
     };
+    let original = match original {
+        Some(path) => Some(sized(state, path, backdrop, size).await),
+        None => None,
+    };
     artwork_file(
         state,
         original.as_deref().ok_or(AppError::NotFound)?,
@@ -215,6 +253,99 @@ async fn artwork(
         method,
     )
     .await
+}
+/// Width of the pictures on cards: enough for a sharp poster on a phone.
+const SMALL_WIDTH: u32 = 440;
+/// Width of a large picture that fills a phone.
+const MEDIUM_WIDTH: u32 = 1280;
+/// The copy of a picture in the size that was asked for. The original when there is none.
+pub async fn sized(
+    state: &AppState,
+    original: String,
+    backdrop: bool,
+    size: Option<&str>,
+) -> String {
+    use crate::scanner::metadata::large_or_original as large;
+    match size {
+        Some("small") => shrunk(state, original, SMALL_WIDTH).await,
+        Some("large") if backdrop => large(state, original).await,
+        Some("medium") if backdrop => {
+            shrunk(state, large(state, original).await, MEDIUM_WIDTH).await
+        }
+        _ => original,
+    }
+}
+/// A narrower copy of a picture. The first request gets the original while the copy is made.
+async fn shrunk(state: &AppState, original: String, width: u32) -> String {
+    use sha2::Digest;
+    let Ok(meta) = tokio::fs::metadata(&original).await else {
+        return original;
+    };
+    if meta.len() < 40_000 {
+        return original;
+    }
+    let key = format!(
+        "{original}:{width}:{}:{:?}",
+        meta.len(),
+        meta.modified().ok()
+    );
+    let done = state
+        .config
+        .metadata_path
+        .join("small")
+        .join(format!("{:x}.jpg", sha2::Sha256::digest(key.as_bytes())));
+    if tokio::fs::try_exists(&done).await.unwrap_or(false) {
+        return done.to_string_lossy().into_owned();
+    }
+    tokio::spawn(shrink(state.clone(), original.clone(), done, width));
+    original
+}
+// shortcut: copies of replaced pictures stay on disk, tidy up when the folder gets large.
+async fn shrink(state: AppState, original: String, done: std::path::PathBuf, width: u32) {
+    static MAKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let Ok(_permit) = MAKING.acquire().await else {
+        return;
+    };
+    // Several cards may have asked for the same picture.
+    if tokio::fs::try_exists(&done).await.unwrap_or(false) {
+        return;
+    }
+    // The database names the file, but only the known folders may be read.
+    let Ok(source) = tokio::fs::canonicalize(&original).await else {
+        return;
+    };
+    let cache = tokio::fs::canonicalize(&state.config.metadata_path)
+        .await
+        .ok();
+    if !source.starts_with(&state.config.media_path) && !cached_in(&source, cache.as_deref()) {
+        return;
+    }
+    if let Some(folder) = done.parent() {
+        let _ = tokio::fs::create_dir_all(folder).await;
+    }
+    let partial = done.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    let status = tokio::process::Command::new(&state.config.ffmpeg)
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .args(["-v", "error", "-y", "-threads", "1"])
+        .args(["-protocol_whitelist", "file,pipe", "-i"])
+        .arg(&source)
+        .args(["-frames:v", "1", "-vf"])
+        .arg(format!("scale='min({width},iw)':-2:flags=lanczos"))
+        .args(["-pix_fmt", "yuvj420p", "-q:v", "4", "-f", "mjpeg"])
+        .arg(&partial)
+        .status();
+    let made = tokio::time::timeout(std::time::Duration::from_secs(10), status).await;
+    if !matches!(made, Ok(Ok(status)) if status.success())
+        || tokio::fs::rename(&partial, &done).await.is_err()
+    {
+        let _ = tokio::fs::remove_file(&partial).await;
+    }
+}
+fn cached_in(path: &std::path::Path, root: Option<&std::path::Path>) -> bool {
+    root.is_some_and(|root| path.starts_with(root))
 }
 /// Serve artwork only after canonical containment checks against media/cache roots.
 pub async fn artwork_file(
@@ -227,10 +358,16 @@ pub async fn artwork_file(
     let cached = tokio::fs::canonicalize(&state.config.metadata_path)
         .await
         .ok();
-    if !path.starts_with(&state.config.media_path)
-        && !cached.is_some_and(|root| path.starts_with(root))
-    {
+    if !path.starts_with(&state.config.media_path) && !cached_in(&path, cached.as_deref()) {
         return Err(AppError::NotFound);
     }
-    direct::serve(&path, headers, method, state.shutdown.clone()).await
+    let mut response = direct::serve(&path, headers, method, state.shutdown.clone()).await?;
+    // Artwork rarely changes: show the cached copy at once and refresh it in the background.
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static(
+            "private, max-age=3600, stale-while-revalidate=604800",
+        ),
+    );
+    Ok(response)
 }

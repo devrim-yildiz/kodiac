@@ -489,7 +489,8 @@ async fn sidecar_tracks_are_classified_and_series_choices_carry_to_the_next_epis
     let rows: Vec<(String, i64, f64, f64, f64)> = sqlx::query_as("SELECT role,cue_count,lines_per_minute,positioned_ratio,sdh_ratio FROM subtitle_track_roles WHERE media_item_id=? ORDER BY cue_count,role")
         .bind(&first).fetch_all(&f.state.pool).await.unwrap();
     assert_eq!(rows[0].0, "signs_songs");
-    assert_eq!((rows[0].1, rows[0].3), (15, 1.0));
+    // Only the sampled window of the long file counts.
+    assert_eq!((rows[0].1, rows[0].3), (4, 1.0));
     assert!(rows[1].2 > 12.0 && rows[2].2 > 12.0);
     assert!(rows.iter().any(|r| r.0 == "sdh" && r.4 > 0.15));
     let analysed: i64 = sqlx::query_scalar("SELECT count(*) FROM subtitle_analysis")
@@ -1433,8 +1434,9 @@ fn stream_hash(path: &Path, map: &str) -> String {
         "sha256",
         "-",
     ]);
-    assert!(report.contains("SHA256="), "{report}");
-    report.split("SHA256=").nth(1).unwrap().trim().to_owned()
+    // FFmpeg up to 8 writes "0,v,SHA256=<hash>", later versions "0, <size>, <hash>".
+    let line = report.lines().rfind(|l| l.starts_with("0,")).expect("hash");
+    line.rsplit([',', '=']).next().unwrap().trim().to_owned()
 }
 fn probe(path: &Path) -> Value {
     let output = std::process::Command::new("ffprobe")

@@ -31,6 +31,8 @@ pub struct Runtime {
     pub aux_audio: Arc<Semaphore>,
     /// Serializes font extraction so concurrent requests do not extract the same file twice.
     pub font_lock: tokio::sync::Mutex<()>,
+    /// Hardware encoder that last produced media, tried first so a broken one is not probed per seek.
+    pub working_encoder: std::sync::Mutex<Option<crate::streaming::hardware::Backend>>,
 }
 impl Runtime {
     /// Allocate budgets relative to the configured transcode limit.
@@ -39,6 +41,7 @@ impl Runtime {
             prewarm: prewarm::Prewarm::default(),
             aux_audio: Arc::new(Semaphore::new((max_transcodes * 2).clamp(2, 16))),
             font_lock: tokio::sync::Mutex::new(()),
+            working_encoder: std::sync::Mutex::default(),
         }
     }
 }

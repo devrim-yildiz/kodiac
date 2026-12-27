@@ -8,8 +8,10 @@
 //! physical Apple devices. Unsupported Jellyfin administration and plugins are absent.
 
 pub mod dto;
+pub mod extra;
 pub mod navigation;
 pub mod negotiation;
+pub mod quick;
 use crate::{
     AppState,
     api::v1::{Progress, save_progress},
@@ -35,6 +37,8 @@ pub fn public_router() -> Router<AppState> {
         .route("/System/Info/Public", get(info))
         .route("/Users/AuthenticateByName", post(login))
         .route("/Users/Public", get(|| async { Json(json!([])) }))
+        .merge(extra::public_router())
+        .merge(quick::public_router())
 }
 /// Build Jellyfin routes that must be wrapped in authentication middleware.
 pub fn protected_router() -> Router<AppState> {
@@ -78,6 +82,8 @@ pub fn protected_router() -> Router<AppState> {
         .route("/Sessions/Playing/Progress", post(playing))
         .route("/Sessions/Playing/Stopped", post(stopped))
         .route("/Sessions/Logout", post(auth::logout))
+        .merge(extra::protected_router())
+        .merge(quick::protected_router())
 }
 async fn info(State(state): State<AppState>) -> Json<Value> {
     Json(
@@ -89,7 +95,10 @@ async fn login(
     Json(credentials): Json<Credentials>,
 ) -> Result<Response> {
     let (user, token) = auth::authenticate(&state, credentials).await?;
-    Ok(([(header::SET_COOKIE,auth::cookie(&state,&token,604800))], Json(json!({"User":dto::user(&user,&state.server_id),"AccessToken":token,"ServerId":*state.server_id,"SessionInfo":{"Id":uuid::Uuid::new_v4().simple().to_string(),"UserId":user.id,"UserName":user.username,"ServerId":*state.server_id}}))).into_response())
+    Ok(signed_in(&state, &user, &token))
+}
+fn signed_in(state: &AppState, user: &User, token: &str) -> Response {
+    ([(header::SET_COOKIE,auth::cookie(state,token,604800))], Json(json!({"User":dto::user(user,&state.server_id),"AccessToken":token,"ServerId":*state.server_id,"SessionInfo":{"Id":uuid::Uuid::new_v4().simple().to_string(),"UserId":user.id,"UserName":user.username,"ServerId":*state.server_id}}))).into_response()
 }
 fn check_user(id: &str, user: &User) -> Result<()> {
     if id == user.id {
@@ -169,25 +178,23 @@ async fn user_items(
     list(&state, &user, q).await
 }
 async fn get_item(state: &AppState, user: &User, id: &str) -> Result<Json<Value>> {
-    let item = match db::item(&state.pool, id).await {
-        Ok(item) => item,
-        Err(AppError::NotFound) => return navigation::get_folder(state, id).await.map(Json),
-        Err(e) => return Err(e),
+    if [navigation::MOVIES, navigation::SERIES, navigation::ANIME].contains(&id) {
+        return navigation::get_folder(state, id).await.map(Json);
+    }
+    let q = ItemQuery {
+        ids: Some(id.to_owned()),
+        ..ItemQuery::default()
     };
-    let progress: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT h.position_ticks,h.completed FROM playback_history h JOIN profiles p ON p.id=h.profile_id WHERE p.user_id=? AND p.is_default=1 AND h.media_item_id=?",
-    )
-    .bind(&user.id)
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let (position, completed) = progress.unwrap_or_default();
-    Ok(Json(dto::item(
-        &item,
-        &state.server_id,
-        position,
-        completed,
-    )))
+    let Some(mut value) = navigation::list(state, user, q)
+        .await?
+        .items
+        .into_iter()
+        .next()
+    else {
+        return extra::person(state, id).await.map(Json);
+    };
+    extra::detail(state, &mut value, id).await?;
+    Ok(Json(value))
 }
 async fn item(
     State(state): State<AppState>,
@@ -260,8 +267,8 @@ async fn playback_info(
 #[serde(rename_all = "PascalCase")]
 struct Playing {
     item_id: String,
-    #[serde(default)]
-    position_ticks: i64,
+    /// Apps may leave it out when playback starts; the saved position then stays.
+    position_ticks: Option<i64>,
     #[serde(default)]
     is_paused: bool,
 }
@@ -270,14 +277,17 @@ async fn playing(
     Extension(user): Extension<User>,
     Json(p): Json<Playing>,
 ) -> Result<StatusCode> {
+    let Some(position_ticks) = p.position_ticks else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
     save_progress(
         &state,
         &user,
         Progress {
             profile_id: None,
             completed: None,
-            item_id: p.item_id,
-            position_ticks: p.position_ticks,
+            item_id: extra::undashed(&p.item_id),
+            position_ticks,
             is_paused: p.is_paused,
             stopped: false,
         },
@@ -290,14 +300,17 @@ async fn stopped(
     Extension(user): Extension<User>,
     Json(p): Json<Playing>,
 ) -> Result<StatusCode> {
+    let Some(position_ticks) = p.position_ticks else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
     save_progress(
         &state,
         &user,
         Progress {
             profile_id: None,
             completed: None,
-            item_id: p.item_id,
-            position_ticks: p.position_ticks,
+            item_id: extra::undashed(&p.item_id),
+            position_ticks,
             is_paused: true,
             stopped: true,
         },

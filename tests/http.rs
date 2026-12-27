@@ -1375,6 +1375,20 @@ async fn beta_real_multi_audio_subtitles_and_hls() {
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(text.starts_with("WEBVTT"));
         assert!(text.contains("Hello beta"));
+        // A passage keeps the times of the whole film.
+        let passage = f
+            .request(
+                "GET",
+                &format!(
+                    "/api/v1/videos/{}/subtitles/{}.vtt?from=0",
+                    item.id, sub["index"]
+                ),
+                &[],
+                Value::Null,
+            )
+            .await;
+        let passage = to_bytes(passage.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(passage, bytes);
     }
     assert_eq!(
         f.request(
@@ -1420,7 +1434,9 @@ async fn beta_real_multi_audio_subtitles_and_hls() {
         .args(["-v", "error", "-i"])
         .arg(&out)
         .args([
-            "-map", "0:a:0", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1",
+            // From the second second on: the first one begins with the encoder's lead-in.
+            "-map", "0:a:0", "-ss", "1", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le",
+            "pipe:1",
         ])
         .output()
         .await
@@ -2085,7 +2101,7 @@ async fn cinematic_real_frames_are_cached_and_served_without_overwriting_artwork
     assert!(scanner::frames::run_once(&f.state).await.unwrap());
     let updated = db::item(&f.state.pool, &f.item).await.unwrap();
     let path = updated.poster_path.unwrap();
-    assert!(path.contains("/extracted/"));
+    assert!(path.replace('\\', "/").contains("/extracted/"));
     assert_eq!(Some(path.clone()), updated.backdrop_path);
     for suffix in ["poster", "backdrop"] {
         let response = f
@@ -2372,6 +2388,7 @@ async fn accounts_preferences_and_collections_enforce_roles_and_keep_personal_da
         "/api/v1/users",
         "/api/v1/settings",
         "/api/v1/settings/stats",
+        "/api/v1/match/search?q=a&kind=movie",
     ] {
         assert_eq!(
             request("GET", path, Value::Null).await.status(),
@@ -2390,6 +2407,13 @@ async fn accounts_preferences_and_collections_enforce_roles_and_keep_personal_da
     );
     assert_eq!(
         request("PUT", &self_role, json!({"is_admin":true}))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let matching = format!("/api/v1/match/{}", f.item);
+    assert_eq!(
+        request("PUT", &matching, json!({"tmdb_id":1}))
             .await
             .status(),
         StatusCode::FORBIDDEN
@@ -2591,7 +2615,7 @@ async fn full_anime_ranges_fractions_specials_nfo_and_clients() {
             .unwrap();
     assert_eq!(movie, ("movie".into(), true));
     let seasons: Vec<(Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT season,episode FROM media_items WHERE path LIKE '%/03.mkv' OR path LIKE '%OVA%'",
+        "SELECT season,episode FROM media_items WHERE replace(path,char(92),'/') LIKE '%/03.mkv' OR path LIKE '%OVA%'",
     )
     .fetch_all(&f.state.pool)
     .await
@@ -2785,4 +2809,407 @@ async fn collection_sources_share_one_complete_shelf_search_and_detail() {
     assert_eq!(links, 5);
     let ambiguous: i64 = sqlx::query_scalar("SELECT count(*) FROM collection_aliases WHERE id IN ('tmdb:901','tmdb:902','nfo:ambiguous') AND id=collection_id").fetch_one(&f.state.pool).await.unwrap();
     assert_eq!(ambiguous, 3);
+}
+
+#[tokio::test]
+async fn theater_transcode_settings_are_validated_and_admin_only() {
+    let f = Fixture::new().await;
+    let settings = value(f.request("GET", "/api/v1/settings", &[], Value::Null).await).await;
+    assert_eq!(settings["values"]["transcode_max_height"], "1080");
+    assert_eq!(settings["values"]["transcode_bitrate"], "auto");
+    assert_eq!(settings["values"]["transcode_audio_bitrate"], "192");
+    assert!(
+        settings["encoders"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("software"))
+    );
+    assert_eq!(
+        f.request(
+            "POST",
+            "/api/v1/settings",
+            &[],
+            json!({"transcode_max_height":"720","transcode_bitrate":"8","transcode_audio_bitrate":"256"})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let saved = value(f.request("GET", "/api/v1/settings", &[], Value::Null).await).await;
+    assert_eq!(saved["values"]["transcode_max_height"], "720");
+    assert_eq!(saved["values"]["transcode_bitrate"], "8");
+    assert_eq!(saved["values"]["transcode_audio_bitrate"], "256");
+    for body in [
+        json!({"transcode_max_height":"999"}),
+        json!({"transcode_max_height":"1081"}),
+        json!({"transcode_bitrate":"3"}),
+        json!({"transcode_audio_bitrate":"64"}),
+    ] {
+        assert_eq!(
+            f.request("POST", "/api/v1/settings", &[], body)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // A rejected write changes nothing, including the valid keys in the same body.
+    assert_eq!(
+        f.request(
+            "POST",
+            "/api/v1/settings",
+            &[],
+            json!({"transcode_max_height":"original","transcode_bitrate":"x"})
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let kept = value(f.request("GET", "/api/v1/settings", &[], Value::Null).await).await;
+    assert_eq!(kept["values"]["transcode_max_height"], "720");
+    sqlx::query("UPDATE users SET is_admin=0 WHERE id=?")
+        .bind(&f.user)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.request("GET", "/api/v1/settings", &[], Value::Null)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.request(
+            "POST",
+            "/api/v1/settings",
+            &[],
+            json!({"transcode_max_height":"480"})
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn theater_stream_max_height_rejects_unknown_rungs() {
+    let f = Fixture::new().await;
+    assert_eq!(
+        f.request(
+            "GET",
+            &format!(
+                "/api/v1/items/{}/stream?mode=transcode&max_height=999",
+                f.item
+            ),
+            &[],
+            Value::Null
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn theater_similar_titles_are_bounded_profile_scoped_and_never_the_title() {
+    let f = Fixture::new().await;
+    assert_eq!(
+        f.request(
+            "GET",
+            "/api/v1/items/no-such-item/similar",
+            &[],
+            Value::Null
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        f.request(
+            "GET",
+            &format!("/api/v1/items/{}/similar?profile_id=someone-else", f.item),
+            &[],
+            Value::Null
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    let library: String = sqlx::query_scalar("SELECT library_id FROM media_items WHERE id=?")
+        .bind(&f.item)
+        .fetch_one(&f.state.pool)
+        .await
+        .unwrap();
+    for n in 0..14 {
+        sqlx::query("INSERT INTO media_items(id,library_id,path,kind,title,container,size_bytes,modified_ns,scan_generation,available) VALUES(?,?,?,'movie',?,'mp4',1,'fixture','fixture',?)")
+            .bind(format!("similar-{n}"))
+            .bind(&library)
+            .bind(format!("/similar-{n}.mp4"))
+            .bind(format!("Similar film {n}"))
+            .bind(true)
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+    }
+    let response = value(
+        f.request(
+            "GET",
+            &format!("/api/v1/items/{}/similar", f.item),
+            &[],
+            Value::Null,
+        )
+        .await,
+    )
+    .await;
+    let items = response["items"].as_array().unwrap();
+    assert!(items.len() <= 12);
+    assert!(items.iter().all(|t| t["id"] != f.item.as_str()));
+}
+
+#[tokio::test]
+async fn passwords_sessions_accounts_and_profile_pictures() {
+    let f = Fixture::new().await;
+    let put = |new: &str, current: &str| json!({"current":current,"new":new});
+    let status = |method: &'static str, path: String, body: Value| {
+        let f = &f;
+        async move { f.request(method, &path, &[], body).await.status() }
+    };
+    let path = "/api/v1/me/password".to_owned();
+    // A typing mistake must not look like an expired session.
+    let wrong = put("a completely new password", "not my password");
+    assert_eq!(
+        status("PUT", path.clone(), wrong).await,
+        StatusCode::BAD_REQUEST
+    );
+    let short = put("short", "not my password");
+    assert_eq!(status("PUT", path, short).await, StatusCode::BAD_REQUEST);
+
+    let owner: String = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&f.state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO auth_tokens(token_hash,user_id,expires_at) VALUES('other',?,unixepoch()+99)",
+    )
+    .bind(&owner)
+    .execute(&f.state.pool)
+    .await
+    .unwrap();
+    let ended = status("DELETE", "/api/v1/me/sessions".into(), Value::Null).await;
+    assert_eq!(ended, StatusCode::NO_CONTENT);
+    let left = f
+        .request("GET", "/api/v1/me/sessions", &[], Value::Null)
+        .await;
+    assert_eq!(value(left).await["count"], 1);
+
+    sqlx::query(
+        "INSERT INTO users(id,username,password_hash,is_admin) VALUES('guest','guest','x',0)",
+    )
+    .execute(&f.state.pool)
+    .await
+    .unwrap();
+    let remove = |id: String| status("DELETE", format!("/api/v1/users/{id}"), Value::Null);
+    assert_eq!(remove(owner).await, StatusCode::BAD_REQUEST);
+    assert_eq!(remove("guest".into()).await, StatusCode::NO_CONTENT);
+    assert_eq!(remove("guest".into()).await, StatusCode::NOT_FOUND);
+
+    let profile = |name: &'static str, picture: &'static str| {
+        let f = &f;
+        async move {
+            f.request(
+                "POST",
+                "/api/v1/profiles",
+                &[],
+                json!({"name":name,"picture":picture}),
+            )
+            .await
+        }
+    };
+    for bad in ["https://example.com/a.png", "/api/v1/items/../logout"] {
+        assert_eq!(profile("Bad", bad).await.status(), StatusCode::BAD_REQUEST);
+    }
+    let made = value(profile("Good", "/api/v1/items/abc/poster").await).await;
+    assert_eq!(made["picture"], "/api/v1/items/abc/poster");
+    let id = made["id"].as_str().unwrap();
+    let path = format!("/api/v1/profiles/{id}");
+    // Older clients only send a name; the picture stays.
+    let renamed = f
+        .request("PATCH", &path, &[], json!({"name":"Better"}))
+        .await;
+    assert_eq!(value(renamed).await["picture"], "/api/v1/items/abc/poster");
+    let cleared = f
+        .request("PATCH", &path, &[], json!({"name":"Better","picture":""}))
+        .await;
+    assert_eq!(value(cleared).await["picture"], Value::Null);
+
+    let backups = f.request("POST", "/api/v1/backups", &[], Value::Null).await;
+    assert_eq!(value(backups).await["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_round_is_steered_only_by_the_windows_in_it() {
+    let f = Fixture::new().await;
+    let now = json!({"item_id":f.item,"playing":true,"position":10.0});
+    let bad = json!({"item_id":f.item,"playing":true,"position":-1.0});
+    let refused = f.request("POST", "/api/v1/party", &[], bad).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let code = value(f.request("POST", "/api/v1/party", &[], now).await).await;
+    let path = format!("/api/v1/party/{}", code["code"].as_str().unwrap());
+    let steer = json!({"device":"window-one","item_id":f.item,"playing":false,"position":20.0});
+    let stranger = f.request("PUT", &path, &[], steer.clone()).await;
+    assert_eq!(stranger.status(), StatusCode::NOT_FOUND);
+
+    let events = format!("{path}/events?device=window-one&name=Mia");
+    let joined = f.request("GET", &events, &[], Value::Null).await;
+    assert_eq!(joined.status(), StatusCode::OK);
+    let mut stream = joined.into_body().into_data_stream();
+    let first = futures_util::StreamExt::next(&mut stream)
+        .await
+        .unwrap()
+        .unwrap();
+    let first = String::from_utf8_lossy(&first).into_owned();
+    assert!(first.contains("\"playing\":true") && first.contains("Mia"));
+    let member = f.request("PUT", &path, &[], steer).await;
+    assert_eq!(member.status(), StatusCode::NO_CONTENT);
+    let cheer = json!({"device":"window-one","emoji":9});
+    let unknown = f
+        .request("POST", &format!("{path}/cheer"), &[], cheer)
+        .await;
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn jellyfin_apps_with_dashed_ids_find_logos_and_people() {
+    let f = Fixture::new().await;
+    let folder = f.state.config.metadata_path.join("logos");
+    std::fs::create_dir_all(&folder).unwrap();
+    let logo = folder.join("logo.png");
+    std::fs::write(&logo, b"\x89PNG lettering").unwrap();
+    let logo = logo.to_string_lossy().into_owned();
+    let title: String =
+        sqlx::query_scalar("SELECT COALESCE((SELECT se.show_id FROM episodes e JOIN seasons se ON se.id=e.season_id WHERE e.id=?1),?1)")
+            .bind(&f.item)
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap();
+    for (sql, a, b) in [
+        (
+            "INSERT INTO title_logos(title_id,logo_path) VALUES(?,?)",
+            &title,
+            &logo,
+        ),
+        (
+            "INSERT INTO people(name,photo_path) VALUES(?,?)",
+            &"Mia Star".to_owned(),
+            &logo,
+        ),
+        (
+            "INSERT INTO item_people(item_id,name,role) VALUES(?,?,'Actor')",
+            &f.item,
+            &"Mia Star".to_owned(),
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(a)
+            .bind(b)
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+    }
+    let dashed = |id: &str| {
+        format!(
+            "{}-{}-{}-{}-{}",
+            &id[..8],
+            &id[8..12],
+            &id[12..16],
+            &id[16..20],
+            &id[20..]
+        )
+    };
+    let get = |path: String| {
+        let f = &f;
+        async move { f.request("GET", &path, &[], Value::Null).await }
+    };
+    let item = value(get(format!("/Items/{}", dashed(&f.item))).await).await;
+    assert_eq!(item["Id"], f.item.as_str());
+    let person = item["People"][0].clone();
+    assert_eq!(person["Name"], "Mia Star");
+    let id = dashed(person["Id"].as_str().unwrap());
+    for path in [
+        format!("/Items/{}/Images/Logo", dashed(&f.item)),
+        format!("/Items/{id}/Images/Primary"),
+    ] {
+        assert_eq!(get(path).await.status(), StatusCode::OK);
+    }
+    let page = value(get(format!("/Items/{id}")).await).await;
+    assert_eq!(page["Type"], "Person");
+    let films = value(get(format!("/Items?personIds={id}&recursive=true")).await).await;
+    assert_eq!(films["TotalRecordCount"], 1);
+    let nobody = value(get(format!("/Items?personIds={}", dashed(&f.item))).await).await;
+    assert_eq!(nobody["TotalRecordCount"], 0);
+}
+
+#[tokio::test]
+async fn a_television_signs_in_with_a_code_that_works_once() {
+    let f = Fixture::new().await;
+    let tv = [(
+        "authorization",
+        "MediaBrowser Client=\"Swiftfin\", Device=\"Living room\", DeviceId=\"1\", Version=\"1\"",
+    )];
+    let wish = value(
+        f.request("POST", "/quickconnect/initiate", &tv, Value::Null)
+            .await,
+    )
+    .await;
+    let (secret, code) = (
+        wish["Secret"].as_str().unwrap(),
+        wish["Code"].as_str().unwrap(),
+    );
+    assert_eq!((code.len(), secret.len()), (6, 64));
+    let status = format!("/QuickConnect/Connect?secret={secret}");
+    let waiting = value(f.request("GET", &status, &tv, Value::Null).await).await;
+    assert_eq!(waiting["Authenticated"], false);
+    let redeem = json!({"Secret":secret});
+    let early = f
+        .request(
+            "POST",
+            "/Users/AuthenticateWithQuickConnect",
+            &[],
+            redeem.clone(),
+        )
+        .await;
+    assert_eq!(early.status(), StatusCode::UNAUTHORIZED);
+
+    let wrong = f
+        .request("POST", "/api/v1/me/devices", &[], json!({"code":"nothing"}))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+    let typed = format!("{} {}", &code[..3], &code[3..]);
+    let confirmed = value(
+        f.request("POST", "/api/v1/me/devices", &[], json!({"code":typed}))
+            .await,
+    )
+    .await;
+    assert_eq!(confirmed["device"], "Living room");
+    let done = value(f.request("GET", &status, &tv, Value::Null).await).await;
+    assert_eq!(done["Authenticated"], true);
+    let login = value(
+        f.request(
+            "POST",
+            "/Users/AuthenticateWithQuickConnect",
+            &[],
+            redeem.clone(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(login["User"]["Id"], f.user.as_str());
+    let token = login["AccessToken"].as_str().unwrap();
+    let me = f
+        .request("GET", "/Users/Me", &[("x-emby-token", token)], Value::Null)
+        .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let again = f
+        .request("POST", "/Users/AuthenticateWithQuickConnect", &[], redeem)
+        .await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
 }

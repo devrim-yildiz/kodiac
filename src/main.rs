@@ -75,6 +75,11 @@ async fn run(mut config: Config) -> anyhow::Result<()> {
             }
         },
     )));
+    let backup_state = state.clone();
+    tasks.push(tokio::spawn(async move {
+        kodiac::backup::run(backup_state).await;
+    }));
+    tasks.push(tokio::spawn(kodiac::discovery::run(state.clone())));
     if role == Role::All {
         for (name, role) in [
             ("scanner", Role::Scanner),
