@@ -95,6 +95,15 @@ export interface Title {
   show_id?: string | null;
   show_title?: string | null;
   position_ticks?: number;
+  /** The next unwatched episode of a series in progress. */
+  next_up?: boolean;
+  /** When the next episode is shown on television. */
+  airing?: {
+    date: string;
+    season: number | null;
+    episode: number | null;
+    name: string | null;
+  };
   container?: string;
   video_codec?: string | null;
   audio_codec?: string | null;
@@ -108,10 +117,14 @@ export interface Season {
   episode_count: number;
   poster_url?: string;
 }
+/** Picture subtitles from Blu-rays, drawn by the player itself. */
+export const isPgs = (s?: { Codec?: string | null }) =>
+  /pgs/i.test(s?.Codec || "");
 export interface Profile {
   id: string;
   name: string;
   is_default: boolean;
+  picture?: string | null;
 }
 export interface User {
   id: string;
@@ -143,6 +156,7 @@ export interface Stream {
 }
 export interface Source {
   Container: string;
+  Size?: number | null;
   MediaStreams: Stream[];
   DefaultAudioStreamIndex?: number;
 }
@@ -154,6 +168,9 @@ export interface History {
   position_ticks: number;
   updated_at: number;
 }
+/** "Harry Potter Collection" is how TMDB files it, not how anyone calls it. */
+export const seriesName = (title: string) =>
+  title.replace(/ (collection|filmreihe)$/i, "");
 export const idPath = (id: string) => encodeURIComponent(id);
 export const formatTime = (seconds: number) => {
   const s = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
@@ -161,10 +178,35 @@ export const formatTime = (seconds: number) => {
     ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`
     : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
-export const runtime = (seconds?: number | null) =>
-  !seconds || seconds <= 0
-    ? ""
-    : `${Math.floor(seconds / 3600) ? `${Math.floor(seconds / 3600)}h ` : ""}${Math.round((seconds % 3600) / 60)}m`;
+export const runtime = (seconds?: number | null) => {
+  if (!seconds || seconds <= 0) return "";
+  // Round once, so 2:59:40 reads as 3h 0m and never as 2h 60m.
+  const minutes = Math.round(seconds / 60);
+  return `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ""}${minutes % 60}m`;
+};
+/** Numbers no file has, up to the last one there: "1 to 7, 9 to 13". */
+export const episodeGaps = (episodes: Title[]) => {
+  const have = new Set<number>();
+  for (const e of episodes) {
+    // Specials and double labels follow no simple count.
+    if (e.episode_number == null) continue;
+    for (
+      let n = e.episode_number;
+      n <= (e.episode_end ?? e.episode_number);
+      n++
+    )
+      have.add(n);
+  }
+  const last = Math.max(0, ...have);
+  const gaps: string[] = [];
+  for (let n = 1; n <= last; n++) {
+    if (have.has(n)) continue;
+    const from = n;
+    while (n < last && !have.has(n + 1)) n++;
+    gaps.push(from === n ? `${n}` : `${from} to ${n}`);
+  }
+  return gaps.join(", ");
+};
 export const episodeCode = (
   season?: number | null,
   episode?: number | null,

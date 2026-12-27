@@ -1,5 +1,12 @@
+import { parsePgs, unpack } from "../src/player/pgs";
+import { findLines, parseLines, subtitleFile } from "../src/player/lines";
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { anyTitle, dailyPick, discoveryRows, passes } from "../src/rows";
+import { wish } from "../src/wish";
+import { nearest } from "../src/spatial";
+import { episodeGaps } from "../src/types";
+import type { Title } from "../src/types";
 async function login(
   page: Page,
   name = "admin",
@@ -9,6 +16,9 @@ async function login(
   await page.getByLabel("Username", { exact: true }).fill(name);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  // Accounts with a single profile are not asked who is watching.
+  if (name === "admin")
+    await page.getByRole("button", { name: "admin", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Home", exact: true }),
   ).toBeVisible();
@@ -24,7 +34,6 @@ test("home preferences persist, collection opens fully, filters and sorting work
   await login(page);
   await page.request.put("/api/v1/preferences", { data: defaults });
   await page.reload();
-  await expect(page.locator(".hero")).toHaveCount(0);
   await expect(page.locator(".site-footer")).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "Customize Home" }),
@@ -41,7 +50,8 @@ test("home preferences persist, collection opens fully, filters and sorting work
     .click();
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByText("Changes saved.", { exact: true })).toBeVisible();
-  await page.reload();
+  // Reloading would open Settings again; the plain address starts at Home.
+  await page.goto("/");
   await expect(page.locator("main > .collections-section")).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Top rated", exact: true }),
@@ -53,20 +63,21 @@ test("home preferences persist, collection opens fully, filters and sorting work
   await page.locator(".collection-card").first().click();
   await expect(
     page.getByRole("heading", {
-      name: "The Afterlight Collection",
+      name: "The Afterlight",
       exact: true,
     }),
   ).toBeVisible();
-  await expect(page.getByTestId("virtual-grid")).toHaveAttribute(
-    "data-total",
-    "2",
-  );
+  await expect(page.locator(".film-parts > li")).toHaveCount(2);
+  await expect(page.locator(".film-series-progress")).toContainText("of 2");
   await page.getByRole("tab", { name: "Movies", exact: true }).click();
   await page.getByLabel("Sort by", { exact: true }).selectOption("title-desc");
   await expect(page.locator(".title-card").first()).toContainText(
     "Library Film 5199",
   );
-  await page.getByLabel("Genre", { exact: true }).selectOption("878");
+  await page
+    .getByRole("group", { name: "Genre", exact: true })
+    .getByRole("button", { name: "Science Fiction", exact: true })
+    .click();
   await page.getByLabel("Search your library").fill("Afterlight");
   await expect(page.locator(".title-card")).toHaveCount(1);
   await page.reload();
@@ -324,4 +335,229 @@ test("mobile Settings drills into grouped pages and guards unsaved edits", async
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
   await page.request.put("/api/v1/preferences", { data: defaults });
+});
+
+test("discovery rows merge genre languages, skip thin rows and stay stable for a day", () => {
+  const film = (
+    id: string,
+    genre: string,
+    more: Partial<Title> = {},
+  ): Title => ({
+    id,
+    title: id,
+    kind: "movie",
+    genres: [{ id: 1, name: genre }],
+    ...more,
+  });
+  const films = [
+    film("a", "Adventure"),
+    film("b", "Abenteuer"),
+    film("c", "Adventure"),
+    film("d", "Abenteuer"),
+    film("e", "Adventure"),
+    film("f", "Abenteuer"),
+    film("g", "Horror"),
+  ];
+  const rows = discoveryRows(films, "monday");
+  expect(rows.map((r) => r.title)).toEqual(["Adventure"]);
+  expect(rows[0].items.map((t) => t.id).sort()).toEqual([
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+  ]);
+  expect(discoveryRows(films, "monday")).toEqual(rows);
+  expect(dailyPick(films, "monday")).toBeUndefined();
+  // A large library still gets a short Home page.
+  const many = ["Drama", "Action", "Crime", "Horror", "War", "Comedy", "Music"]
+    .map((genre) =>
+      Array.from({ length: 9 }, (_, n) =>
+        film(`${genre}${n}`, genre, { year: 1960 + n * 7 }),
+      ),
+    )
+    .flat();
+  expect(discoveryRows(many, "monday").length).toBeLessThanOrEqual(4);
+});
+
+test("profile choice, daily pick and similar titles lead through the library", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByLabel("Username", { exact: true }).fill("admin");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("ui-test-password-only");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Who’s watching?", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Guests", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Profile: Guests", exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Profile: Guests", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("tab", { name: "Movies", exact: true }).click();
+  await page.getByLabel("Search your library").fill("Afterlight");
+  await page
+    .getByRole("button", { name: "Details for Afterlight", exact: true })
+    .click();
+  const sheet = page.getByRole("dialog");
+  await expect(
+    sheet.getByRole("heading", { name: "More like this", exact: true }),
+  ).toBeVisible();
+  const next = sheet.locator(".similar-titles .title-card").first();
+  const title = await next.locator("h3").innerText();
+  await next.click();
+  await expect(sheet.locator("h2")).toHaveText(title);
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+});
+
+test("library filters narrow by decade, length and what was watched", () => {
+  const film = {
+    id: "a",
+    kind: "movie",
+    title: "A",
+    year: 1994,
+    runtime_seconds: 5940,
+  } as Title;
+  const seen = new Set(["a"]);
+  expect(passes(film, anyTitle, seen)).toBe(true);
+  expect(passes(film, { ...anyTitle, decade: "1990" }, seen)).toBe(true);
+  expect(passes(film, { ...anyTitle, decade: "2000" }, seen)).toBe(false);
+  expect(passes(film, { ...anyTitle, length: "medium" }, seen)).toBe(true);
+  expect(passes(film, { ...anyTitle, length: "short" }, seen)).toBe(false);
+  expect(passes(film, { ...anyTitle, unwatched: true }, seen)).toBe(false);
+});
+
+test("arrow keys choose the neighbour in the same row and the nearest row below", () => {
+  const box = (left: number, top: number) =>
+    ({
+      left,
+      top,
+      right: left + 100,
+      bottom: top + 150,
+      width: 100,
+      height: 150,
+    }) as DOMRect;
+  const cards = [box(110, 0), box(220, 0), box(0, 200), box(0, 400)].map(
+    (box) => ({ box }),
+  );
+  const at = (key: string) => nearest(box(0, 0), key, cards);
+  expect(at("ArrowRight")).toBe(0);
+  expect(at("ArrowDown")).toBe(2);
+  expect(at("ArrowLeft")).toBe(-1);
+  expect(at("ArrowUp")).toBe(-1);
+});
+
+test("picture subtitles are unpacked and cleared again", () => {
+  const segment = (seconds: number, type: number, body: number[]) => {
+    const time = seconds * 90000;
+    const bytes = [24, 16, 8, 0].map((n) => (time >>> n) & 255);
+    return [0x50, 0x47, ...bytes, 0, 0, 0, 0, type, 0, body.length, ...body];
+  };
+  // 1920x1080, palette 0; the picture is two rows of white, transparent, white, white.
+  const screen = (state: number, objects: number[]) => [
+    ...[7, 128, 4, 56, 16, 0, 1, state, 0, 0],
+    ...objects,
+  ];
+  const picture = [1, 0, 1, 0, 0x82, 1, 0, 0];
+  const track = new Uint8Array([
+    ...segment(2, 0x16, screen(0x80, [1, 0, 7, 0, 0, 0, 100, 3, 232])),
+    ...segment(2, 0x14, [0, 0, 1, 235, 128, 128, 255]),
+    ...segment(2, 0x15, [
+      ...[0, 7, 0, 0xc0, 0, 0, 20, 0, 4, 0, 2],
+      ...picture,
+      ...picture,
+    ]),
+    ...segment(2, 0x80, []),
+    ...segment(5, 0x16, screen(0, [0])),
+    ...segment(5, 0x80, []),
+  ]);
+  const frames = parsePgs(track.buffer);
+  expect(frames.map((f) => [f.time, f.items.length])).toEqual([
+    [2, 1],
+    [5, 0],
+  ]);
+  const { picture: found, x, y } = frames[0].items[0];
+  expect([x, y, found.width, found.height]).toEqual([100, 1000, 4, 2]);
+  const pixels = unpack(found, frames[0].palette);
+  const alpha = Array.from(pixels).filter((_, i) => i % 4 === 3);
+  expect(alpha).toEqual([255, 0, 255, 255, 255, 0, 255, 255]);
+  expect(pixels[0]).toBeGreaterThan(250);
+});
+
+test("a wish in plain words finds what fits", () => {
+  const film = (
+    id: string,
+    year: number,
+    minutes: number,
+    genre: string,
+    more = {},
+  ) =>
+    ({
+      id,
+      kind: "movie",
+      year,
+      runtime_seconds: minutes * 60,
+      genres: [{ name: genre }],
+      ...more,
+    }) as unknown as Title;
+  const all = [
+    film("alien", 1979, 117, "Horror"),
+    film("elm", 1984, 91, "Horror", { rating: 7 }),
+    film("elm2", 1985, 87, "Horror", { rating: 5 }),
+    film("mask", 1994, 101, "Komödie"),
+  ];
+  const ids = (text: string, seen: string[] = []) =>
+    wish(text, all, new Set(seen)).map((t) => t.id);
+  expect(ids("horror 80s")).toEqual(["elm", "elm2"]);
+  expect(ids("ein kurzer Horrorfilm")).toEqual(["elm", "elm2"]);
+  expect(ids("langdon")).toEqual([]);
+  expect(ids("kurzer Horror aus den 80ern", ["elm"])).toEqual(["elm", "elm2"]);
+  expect(ids("horror ungesehen under 90", ["elm"])).toEqual(["elm2"]);
+  expect(ids("lustig 1990s")).toEqual(["mask"]);
+  expect(ids("alien")).toEqual([]);
+  expect(ids("")).toEqual([]);
+});
+test("a season names the episodes that are not there", () => {
+  const season = (...numbers: (number | [number, number])[]) =>
+    numbers.map((n) => {
+      const [from, end] = Array.isArray(n) ? n : [n, null];
+      return { episode_number: from, episode_end: end } as Title;
+    });
+  expect(episodeGaps(season(8, 14, [15, 16], 18))).toBe("1 to 7, 9 to 13, 17");
+  expect(episodeGaps(season(3, 1, 2))).toBe("");
+  expect(episodeGaps([])).toBe("");
+});
+test("a scene is found by what is said in it", async () => {
+  const lines = parseLines(
+    "WEBVTT\n\n1\n00:00:05.000 --> 00:00:06.000\n<i>Señor, wait &amp; see!</i>\n\n00:01:02.500 --> 00:01:04.000\nI am\n\n01:00:04.500 --> 01:00:06.000\nI am\n\n01:00:06.500 --> 01:00:08.000\n- your {\\an8}father.",
+  );
+  expect(lines).toEqual([
+    { at: 5, text: "Señor, wait & see!" },
+    { at: 62.5, text: "I am" },
+    { at: 3606.5, text: "- your father." },
+  ]);
+  expect(findLines(lines, "senor WAIT").map((l) => l.at)).toEqual([5]);
+  expect(findLines(lines, "see wait").map((l) => l.at)).toEqual([5]);
+  // An old SRT file, Windows encoded.
+  const srt = "1\r\n00:00:05,000 --> 00:00:06,500\r\nTsch\u00fcss, 1,5\r\n";
+  const bytes = Uint8Array.from(srt, (c) => c.charCodeAt(0));
+  const vtt = subtitleFile(bytes.buffer)!;
+  expect(vtt).toContain("00:00:05.000 --> 00:00:06.500");
+  expect(parseLines(vtt)).toEqual([{ at: 5, text: "Tschüss, 1,5" }]);
+  expect(subtitleFile(new TextEncoder().encode("no subtitles").buffer)).toBe(
+    null,
+  );
+  expect(findLines(lines, "nobody")).toEqual([]);
+  const split = [
+    { at: 10, text: "I am" },
+    { at: 12, text: "your father." },
+  ];
+  expect(findLines(split, "am your father").map((l) => l.at)).toEqual([10]);
 });

@@ -1,0 +1,46 @@
+{
+  "id": "/",
+  "name": "Kodiac",
+  "short_name": "Kodiac",
+  "description": "Your movies and series. A private, cinematic library.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#08090b",
+  "theme_color": "#08090b",
+  "categories": [
+    "entertainment"
+  ],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Movies",
+      "url": "/#/movie"
+    },
+    {
+      "name": "Series",
+      "url": "/#/show"
+    },
+    {
+      "name": "My List",
+      "url": "/#/list"
+    }
+  ]
+}

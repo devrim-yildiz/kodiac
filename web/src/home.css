@@ -1,0 +1,286 @@
+.browse-page.has-billboard {
+  padding-top: 0;
+}
+.billboard {
+  position: relative;
+  height: min(84vh, 56vw);
+  min-height: 560px;
+  margin-bottom: -120px;
+}
+.billboard-art {
+  position: absolute;
+  inset: 0;
+}
+.billboard-art img {
+  object-position: center 25%;
+}
+.billboard-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(0deg, var(--bg) 0%, #08080ad0 16%, transparent 48%),
+    linear-gradient(90deg, #08080ae0 0%, #08080a99 32%, transparent 66%),
+    linear-gradient(180deg, #08080ab0, transparent 22%);
+}
+.billboard-copy {
+  position: absolute;
+  left: var(--page);
+  right: var(--page);
+  bottom: 168px;
+  max-width: 640px;
+}
+.billboard .eyebrow {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+.billboard h2 {
+  font-size: clamp(40px, min(5.2vw, 9vh), 84px);
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+  /* Room for descenders (g, y, p) on the last line; the margin keeps the spacing. */
+  padding-bottom: 0.14em;
+  margin: 12px 0 calc(18px - 0.14em);
+  text-wrap: balance;
+}
+.billboard.is-long h2 {
+  font-size: clamp(36px, min(4.4vw, 7vh), 64px);
+}
+.billboard .metadata {
+  color: #dcdce1;
+  font-size: 14px;
+}
+.billboard-overview {
+  color: #e4e4e8;
+  font-size: 16px;
+  max-width: 54ch;
+  margin: 16px 0 24px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.billboard-actions {
+  display: flex;
+  gap: 12px;
+}
+.shelf {
+  position: relative;
+  z-index: 1;
+  margin-bottom: 34px;
+}
+.shelf > .section-heading {
+  padding-inline: var(--page);
+  margin-bottom: 8px;
+}
+.shelf-viewport {
+  position: relative;
+}
+.shelf-track {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--page);
+  scrollbar-width: none;
+  /* Vertical room keeps the hover lift and focus outline inside the scroller. */
+  padding: 14px var(--page) 10px;
+  margin-top: -6px;
+}
+.shelf-track::-webkit-scrollbar {
+  display: none;
+}
+.shelf-arrow {
+  overflow: hidden;
+  position: absolute;
+  top: 14px;
+  bottom: 10px;
+  width: var(--page);
+  max-width: 64px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: #08080ab0;
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+.shelf-arrow.is-left {
+  left: 0;
+}
+.shelf-arrow.is-right {
+  right: 0;
+}
+.shelf-viewport:hover .shelf-arrow,
+.shelf-arrow:focus-visible {
+  opacity: 1;
+}
+.shelf-arrow:focus-visible {
+  outline-offset: -4px;
+}
+.shelf-arrow svg {
+  transition: scale 180ms ease-out;
+}
+.shelf-arrow:hover svg {
+  scale: 1.25;
+}
+.resume-card {
+  flex: 0 0 clamp(260px, 22vw, 380px);
+  min-width: 0;
+  text-align: left;
+  scroll-snap-align: start;
+  padding: 0;
+}
+.resume-image {
+  aspect-ratio: 16/9;
+  border-radius: 8px;
+  overflow: hidden;
+  position: relative;
+  background: var(--surface);
+}
+.resume-image > .artwork {
+  position: absolute;
+  inset: 0;
+}
+.resume-card h3,
+.collection-card h3 {
+  margin-top: 12px;
+  padding-bottom: 0.14em;
+  margin-bottom: -0.14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.resume-card p,
+.collection-card p {
+  color: var(--secondary);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.cinematic-shelf .title-card {
+  flex: 0 0 var(--poster);
+  width: var(--poster);
+  scroll-snap-align: start;
+}
+.cinematic-shelf {
+  --poster: clamp(150px, 12.6vw, 210px);
+}
+.ranked-title {
+  display: flex;
+  align-items: flex-start;
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+}
+.rank-number {
+  width: calc(var(--poster) * 0.62);
+  height: calc(var(--poster) * 1.5);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  margin-right: calc(var(--poster) * -0.09);
+  color: var(--bg);
+  -webkit-text-stroke: 3px #8b8b94;
+  font-size: calc(var(--poster) * 1.12);
+  font-weight: 700;
+  line-height: 0.82;
+  letter-spacing: -0.09em;
+  user-select: none;
+}
+.ranked-title:nth-child(n + 10) .rank-number {
+  width: calc(var(--poster) * 1.02);
+}
+.ranked-title .title-card {
+  position: relative;
+  z-index: 1;
+}
+.collection-card {
+  flex: 0 0 clamp(260px, 25vw, 420px);
+  min-width: 0;
+  text-align: left;
+  padding: 0;
+}
+.collection-art {
+  display: flex;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.collection-art .artwork {
+  flex: 1;
+  min-width: 0;
+}
+.collection-card:hover .collection-art {
+  outline: 2px solid #ffffff60;
+  outline-offset: 3px;
+}
+
+/* Short windows: the copy must clear the fixed navigation above the billboard. */
+@media (max-height: 760px) and (min-width: 641px) {
+  .billboard-copy {
+    bottom: 150px;
+  }
+  .billboard h2 {
+    font-size: clamp(40px, min(5.2vw, 8.5vh), 84px);
+  }
+  .billboard-overview {
+    -webkit-line-clamp: 2;
+    margin: 12px 0 20px;
+  }
+}
+
+@media (max-width: 640px) {
+  .browse-page.has-billboard {
+    padding-top: 0;
+  }
+  .billboard {
+    height: 78svh;
+    min-height: 480px;
+    margin-bottom: -56px;
+  }
+  .billboard-shade {
+    background:
+      linear-gradient(0deg, var(--bg) 6%, #08080ad9 34%, transparent 72%),
+      linear-gradient(180deg, #08080a99, transparent 20%);
+  }
+  .billboard-copy {
+    bottom: 84px;
+  }
+  .billboard h2 {
+    font-size: clamp(34px, 10.5vw, 46px);
+    margin-block: 8px calc(12px - 0.14em);
+  }
+  .billboard-overview {
+    font-size: 14px;
+    -webkit-line-clamp: 2;
+    margin: 12px 0 18px;
+  }
+  .billboard-actions > button {
+    flex: 1;
+    padding-inline: 14px;
+  }
+  .shelf {
+    margin-bottom: 22px;
+  }
+  .cinematic-shelf {
+    --poster: 30vw;
+  }
+  .resume-card,
+  .collection-card {
+    flex-basis: 68vw;
+  }
+  .shelf-track {
+    gap: 8px;
+  }
+  .resume-card h3,
+  .collection-card h3 {
+    font-size: 15px;
+  }
+}
+@media (hover: none) {
+  .shelf-arrow {
+    display: none;
+  }
+}

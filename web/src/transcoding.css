@@ -1,0 +1,47 @@
+.transcoding-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 16px 24px 18px;
+}
+.transcoding-presets button {
+  min-height: 44px;
+  padding-inline: 18px;
+}
+.transcoding-presets button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.transcoding-presets + label {
+  border-top: 1px solid var(--line);
+}
+.transcoding-settings > label {
+  flex-wrap: wrap;
+}
+.transcoding-settings > label > select {
+  flex: 0 1 320px;
+}
+.transcoding-settings > label > .field-hint {
+  flex-basis: 100%;
+}
+@media (max-width: 640px) {
+  .transcoding-settings > label > select,
+  .transcoding-settings > label > .field-hint {
+    flex: none;
+  }
+  .transcoding-settings > p,
+  .transcoding-presets,
+  .transcoding-summary {
+    padding-inline: 16px;
+  }
+}
+.transcoding-summary {
+  padding: 18px 24px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.transcoding-summary > p {
+  margin: 0;
+}
+.transcoding-summary > p + p {
+  margin-top: 8px;
+}

@@ -7,6 +7,7 @@ test.beforeEach(async ({ page }) => {
     .getByLabel("Password", { exact: true })
     .fill("ui-test-password-only");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "admin", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Home", exact: true }),
   ).toBeVisible();

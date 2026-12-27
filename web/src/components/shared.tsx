@@ -1,13 +1,25 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { ArrowRight, Film, LoaderCircle, Play, Star, Tv } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  LoaderCircle,
+  Star,
+  Tv,
+} from "lucide-react";
 import { aborted, message } from "../api";
 import { OpticalArtwork } from "../aether/OpticalArtwork";
 import { cached, useAetherPrefetch } from "../aether/prefetch";
+import { closePreview, previewIntent } from "../preview";
+import { useTitles } from "../titles";
 import type { Source, Title } from "../types";
 import { idPath, runtime } from "../types";
 
 /** A button that starts playback; resting on it prewarms the item (see useAetherPrefetch). */
+const count = (n = 0, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export function PlayIntentButton({
   item,
   children,
@@ -94,12 +106,19 @@ export function Meta({
 }) {
   return (
     <div className="metadata">
-      <span>{item.year || ""}</span>
+      {item.year ? <span>{item.year}</span> : null}
       <span>
         {item.kind === "show"
-          ? `${item.season_count ?? 0} seasons · ${item.episode_count ?? 0} episodes`
+          ? `${count(item.season_count, "season")} · ${count(item.episode_count, "episode")}`
           : runtime(item.runtime_seconds)}
       </span>
+      {item.rating != null && (
+        <span className="metadata-rating">
+          <Star size={13} fill="currentColor" aria-hidden="true" />
+          <span className="sr-only">Rating</span>
+          {item.rating.toFixed(1)}
+        </span>
+      )}
       <Quality source={source} />
     </div>
   );
@@ -120,31 +139,46 @@ export function Genres({ item }: { item: Title }) {
     </div>
   );
 }
+/** Full-width artwork asks for the high-resolution file, on phones for one that fits them. */
+export const hiRes = (url?: string | null) =>
+  url &&
+  `${url}${url.includes("?") ? "&" : "?"}size=${innerWidth < 768 ? "medium" : "large"}`;
+
+/** Cards show a small copy: a home page of posters weighs a tenth. */
+export const card = (url?: string | null) =>
+  url?.endsWith("/poster") ? `${url}?size=small` : url;
 export function TitleCard({
   item,
   onOpen,
+  compact = false,
 }: {
   item: Title;
   onOpen: (item: Title) => void;
+  compact?: boolean;
 }) {
   const intent = useAetherPrefetch(item);
+  const finished = useTitles((s) => s.finished.has(item.id));
   return (
     <button
       className="title-card group"
       data-title-id={item.id}
-      onClick={() => onOpen(item)}
+      onClick={() => {
+        closePreview();
+        onOpen(item);
+      }}
       aria-label={`Details for ${item.title}`}
       {...intent}
+      {...previewIntent(item)}
     >
       <div className="poster-wrap">
         <OpticalArtwork
           info={item.artwork?.poster}
-          src={
+          src={card(
             item.poster_url ||
-            (item.kind === "show"
-              ? `/api/v1/shows/${idPath(item.id)}/images/poster`
-              : `/api/v1/items/${idPath(item.id)}/poster`)
-          }
+              (item.kind === "show"
+                ? `/api/v1/shows/${idPath(item.id)}/images/poster`
+                : `/api/v1/items/${idPath(item.id)}/poster`),
+          )}
           title={item.title}
         />
         {item.rating != null && (
@@ -153,7 +187,7 @@ export function TitleCard({
             {item.rating.toFixed(1)}
           </span>
         )}
-        {item.quality?.length ? (
+        {!compact && item.quality?.length ? (
           <div className="poster-quality">
             {item.quality.slice(0, 2).map((q) => (
               <span key={q} className="quality-badge">
@@ -162,9 +196,20 @@ export function TitleCard({
             ))}
           </div>
         ) : null}
-        <span className="poster-play">
-          <Play size={21} fill="currentColor" />
-        </span>
+        {!compact && item.genres?.length ? (
+          <span className="poster-tags" aria-hidden="true">
+            {item.genres
+              .slice(0, 2)
+              .map((g) => g.name)
+              .join(" · ")}
+          </span>
+        ) : null}
+        {finished && (
+          <span className="poster-seen">
+            <Check size={13} strokeWidth={3} aria-hidden="true" />
+            <span className="sr-only">Watched</span>
+          </span>
+        )}
         {item.kind === "show" && (
           <span className="poster-type">
             <Tv size={13} /> SERIES
@@ -174,12 +219,80 @@ export function TitleCard({
       <h3>{item.title}</h3>
       <p>
         {item.kind === "show"
-          ? `${item.season_count ?? 0} ${(item.season_count ?? 0) === 1 ? "season" : "seasons"}`
+          ? count(item.season_count, "season")
           : [item.year, runtime(item.runtime_seconds)]
               .filter(Boolean)
               .join(" · ")}
       </p>
     </button>
+  );
+}
+/** A full-width shelf that runs off the screen edge, with arrows for the mouse. */
+export function ScrollRow({
+  title,
+  className,
+  trackClass,
+  children,
+}: {
+  title: string;
+  className: string;
+  trackClass: string;
+  children: ReactNode;
+}) {
+  const track = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = useCallback(() => {
+    const el = track.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setEdges((e) =>
+      e.left === left && e.right === right ? e : { left, right },
+    );
+  }, []);
+  useEffect(() => {
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [measure, children]);
+  const move = (direction: number) =>
+    track.current?.scrollBy({
+      left: direction * track.current.clientWidth * 0.8,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth",
+    });
+  return (
+    <section className={`shelf ${className}`}>
+      <SectionHeading title={title} />
+      <div className="shelf-viewport">
+        <div
+          className={`shelf-track ${trackClass}`}
+          ref={track}
+          onScroll={measure}
+        >
+          {children}
+        </div>
+        {edges.left && (
+          <button
+            className="shelf-arrow is-left"
+            aria-label={`Scroll ${title} left`}
+            onClick={() => move(-1)}
+          >
+            <ChevronLeft size={30} />
+          </button>
+        )}
+        {edges.right && (
+          <button
+            className="shelf-arrow is-right"
+            aria-label={`Scroll ${title} right`}
+            onClick={() => move(1)}
+          >
+            <ChevronRight size={30} />
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 export function SectionHeading({

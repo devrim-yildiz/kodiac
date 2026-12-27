@@ -7,6 +7,7 @@ import { api } from "../api";
 import { idPath } from "../types";
 
 export interface AssOverlay {
+  delay(seconds: number): void;
   destroy(): void;
 }
 
@@ -72,6 +73,9 @@ export async function attachAss(
     fonts: fonts.items.length,
   };
   return {
+    delay: (seconds) => {
+      instance.timeOffset = -seconds;
+    },
     destroy: () => {
       (window as unknown as { __aetherAss?: unknown }).__aetherAss = undefined;
       destroy();

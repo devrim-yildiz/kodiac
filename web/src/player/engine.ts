@@ -1,4 +1,5 @@
 // Codex, 2026-10-21. The media engine's lifetime follows its source, never the page.
+import { OWN_SUBTITLES } from "./lines";
 import { api, message } from "../api";
 import type { Title, Source } from "../types";
 import { idPath } from "../types";
@@ -74,9 +75,48 @@ export function mimeFor(mode: StreamMode, item: Title, audioCodec?: string) {
     (!audioCodec || audioCodec === "aac")
   )
     return `video/mp4; codecs="avc1.640028${audioCodec ? ",mp4a.40.2" : ""}"`;
+  // Main 10 decoders also play Main, so one question covers both profiles.
+  if (
+    mode === "remux" &&
+    item.video_codec === "hevc" &&
+    (!audioCodec || audioCodec === "aac")
+  )
+    return `video/mp4; codecs="hvc1.2.4.L153.B0${audioCodec ? ",mp4a.40.2" : ""}"`;
   return "";
 }
+/** iPhones before iOS 17.1 have no MediaSource at all, but play HLS natively. */
+const hlsOnly =
+  !MediaSourceClass &&
+  document
+    .createElement("video")
+    .canPlayType("application/vnd.apple.mpegurl") !== "";
+const audioTypes: Record<string, string> = {
+  ac3: 'audio/mp4; codecs="ac-3"',
+  eac3: 'audio/mp4; codecs="ec-3"',
+  dts: 'audio/mp4; codecs="dtsc"',
+  truehd: 'audio/mp4; codecs="mlpa"',
+};
+const delayed = new WeakMap<TextTrack, number>();
+/** Move every cue so the track runs this many seconds late in total. */
+export function delayCues(track: TextTrack, seconds: number) {
+  const by = seconds - (delayed.get(track) || 0);
+  if (!by || !track.cues) return;
+  delayed.set(track, seconds);
+  // Moving a cue may reorder the live list, so walk over a copy.
+  for (const cue of [...track.cues]) {
+    // The order matters: a start after the end is refused.
+    if (by > 0) cue.endTime += by;
+    cue.startTime += by;
+    if (by < 0) cue.endTime += by;
+  }
+}
+/** False for cinema formats this browser would play as silence. */
+export const canHear = (codec?: string | null) => {
+  const type = audioTypes[codec?.toLowerCase() || ""];
+  return !type || new Audio().canPlayType(type) !== "";
+};
 export const canBuffer = (mode: StreamMode, item: Title, audio?: string) =>
+  (hlsOnly && mode === "transcode") ||
   Boolean(
     MediaSourceClass &&
     mimeFor(mode, item, audio) &&
@@ -106,13 +146,24 @@ export class PlaybackEngine {
     start: number,
     // Night mode on the fallback path: the server processes the audio of the video stream.
     readonly night = false,
+    readonly quality: number | null = null,
   ) {
     const on = (name: keyof HTMLMediaElementEventMap, callback: () => void) => {
       video.addEventListener(name, callback);
       this.listeners.push(() => video.removeEventListener(name, callback));
     };
     on("loadedmetadata", () => {
-      if (this.mode === "direct") {
+      if (
+        this.mode === "direct" &&
+        !video.videoWidth &&
+        this.info.MediaStreams.some((s) => s.Type === "Video") &&
+        canBuffer("transcode", this.item, this.audioCodec())
+      ) {
+        // The browser took the sound and skipped a picture format it does not know.
+        usePlayer.getState().patch({ mode: "transcode", error: "" });
+        return;
+      }
+      if (this.native) {
         if (this.target > 0) video.currentTime = this.target;
         this.initializing = false;
         this.ready = true;
@@ -146,7 +197,7 @@ export class PlaybackEngine {
       if (
         this.ready &&
         !this.initializing &&
-        this.mode !== "direct" &&
+        !this.native &&
         !this.buffered(video.currentTime)
       )
         this.start(video.currentTime, !video.paused);
@@ -194,6 +245,10 @@ export class PlaybackEngine {
     );
     this.start(start, true);
   }
+  /** The browser fetches and seeks by itself: the file, or an HLS playlist. */
+  private get native() {
+    return this.mode === "direct" || hlsOnly;
+  }
   // Night mode re-encodes the audio to AAC whatever the source codec is.
   private audioCodec() {
     if (this.night) return "aac";
@@ -237,9 +292,15 @@ export class PlaybackEngine {
     if (this.audioIndex != null && this.mode !== "direct")
       query.set("audio_index", String(this.audioIndex));
     if (this.night && this.mode !== "direct") query.set("night", "true");
+    if (this.quality != null && this.mode === "transcode")
+      query.set("max_height", String(this.quality));
     const url = `/api/v1/items/${idPath(this.item.id)}/stream?${query}`;
     if (this.mode === "direct") this.video.src = url;
-    else {
+    else if (hlsOnly) {
+      query.delete("mode");
+      query.delete("start_seconds");
+      this.video.src = `/Videos/${idPath(this.item.id)}/master.m3u8?${query}`;
+    } else {
       const audio = this.audioCodec();
       if (!canBuffer(this.mode, this.item, audio) || !MediaSourceClass) {
         usePlayer.getState().patch({
@@ -290,10 +351,18 @@ export class PlaybackEngine {
     let response: Response | undefined;
     for (let attempt = 0; attempt < 4; attempt++) {
       response = await fetch(url, { signal, credentials: "same-origin" });
-      if (response.status !== 429 || attempt === 3) break;
+      // 503: the previous conversion is still stopping after a quality switch.
+      if (![429, 503].includes(response.status) || attempt === 3) break;
       await response.body?.cancel();
-      await sleep(200 * (attempt + 1), signal);
+      await sleep(
+        (response.status === 503 ? 600 : 200) * (attempt + 1),
+        signal,
+      );
     }
+    if (response?.status === 503)
+      throw new Error(
+        "The server is converting other videos right now. Try again in a moment.",
+      );
     if (!response?.ok || !response.body)
       throw new Error(
         (await response?.json().catch(() => ({})))?.error ||
@@ -360,10 +429,11 @@ export class PlaybackEngine {
       0,
       Math.min(position, usePlayer.getState().duration || 604800),
     );
-    if (this.mode !== "direct" && !this.buffered(target))
+    if (!this.native && !this.buffered(target))
       this.start(target, !this.video.paused);
     else this.video.currentTime = target;
     usePlayer.getState().patch({ position: target });
+    window.dispatchEvent(new CustomEvent("kodiac-moved", { detail: target }));
   }
   save(stopped = false, completed = this.ended, keepalive = false) {
     if (
@@ -396,24 +466,87 @@ export class PlaybackEngine {
           .patch({ error: `Progress could not be saved: ${message(error)}` });
     });
   }
+  private subtitles = new AbortController();
+  /**
+   * Show a track. The film never waits for its text: a passage around the current
+   * position comes first and the whole track replaces it once the server has read it.
+   */
   subtitle(index: number | null) {
-    this.video.querySelectorAll("track").forEach((track) => track.remove());
+    this.subtitles.abort();
+    this.video.querySelectorAll("track").forEach((track) => this.drop(track));
     if (index == null) return;
-    const data = this.info.MediaStreams.find(
-      (stream) => stream.Type === "Subtitle" && stream.Index === index,
-    );
+    const { signal } = (this.subtitles = new AbortController());
+    const url = `/api/v1/videos/${idPath(this.item.id)}/subtitles/${index}.vtt`;
+    const text = async (address: string) => {
+      const answer = await fetch(address, {
+        signal,
+        credentials: "same-origin",
+      });
+      if (!answer.ok) throw new Error(String(answer.status));
+      return answer.blob();
+    };
+    let whole = false;
+    let from = 0;
+    let to = 0;
+    let busy = false;
+    const passage = () => {
+      const now = this.video.currentTime || this.target;
+      if (whole || busy || (now >= from && now < to - 20)) return;
+      busy = true;
+      const start = Math.max(0, now - 5);
+      text(`${url}?from=${start.toFixed(1)}`)
+        .then((blob) => {
+          if (whole || signal.aborted) return;
+          this.show(index, blob);
+          from = start;
+          to = start + 180;
+        })
+        .catch(() => {})
+        .finally(() => (busy = false));
+    };
+    // A track that is already known arrives before a passage would.
+    const timer = setTimeout(() => {
+      passage();
+      this.video.addEventListener("timeupdate", passage, { signal });
+    }, 400);
+    signal.addEventListener("abort", () => clearTimeout(timer));
+    text(url)
+      .then((blob) => {
+        whole = true;
+        if (!signal.aborted) this.show(index, blob);
+      })
+      .catch(() => {
+        if (!signal.aborted && !to)
+          usePlayer
+            .getState()
+            .patch({ error: "Subtitles could not load. Try again." });
+      })
+      .finally(() => clearTimeout(timer));
+  }
+  /** Show a subtitle file from this device. */
+  ownSubtitles(text: string) {
+    this.subtitles.abort();
+    this.show(OWN_SUBTITLES, new Blob([text], { type: "text/vtt" }));
+  }
+  private drop(track: HTMLTrackElement) {
+    track.remove();
+    URL.revokeObjectURL(track.src);
+  }
+  private show(index: number, text: Blob) {
+    const before = [...this.video.querySelectorAll("track")];
     const track = document.createElement("track");
     track.kind = "subtitles";
     track.default = true;
-    track.label = data?.Language || "Subtitles";
-    track.src = `/api/v1/videos/${idPath(this.item.id)}/subtitles/${index}.vtt`;
+    track.label =
+      this.info.MediaStreams.find(
+        (s) => s.Type === "Subtitle" && s.Index === index,
+      )?.Language || "Subtitles";
+    track.src = URL.createObjectURL(text);
     track.onload = () => {
+      before.forEach((old) => this.drop(old));
       track.track.mode = "showing";
+      delayCues(track.track, usePlayer.getState().subtitleDelay);
     };
-    track.onerror = () =>
-      usePlayer
-        .getState()
-        .patch({ error: "Subtitles could not load. Try again." });
     this.video.append(track);
     track.track.mode = "showing";
   }
@@ -431,6 +564,8 @@ export class PlaybackEngine {
   destroy() {
     this.save(true);
     this.disposed = true;
+    this.subtitles.abort();
+    this.video.querySelectorAll("track").forEach((track) => this.drop(track));
     this.listeners.forEach((remove) => remove());
     this.listeners = [];
     this.stopSource();

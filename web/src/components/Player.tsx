@@ -1,21 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import * as Slider from "@radix-ui/react-slider";
-import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowUpRight,
-  AudioLines,
-  Captions,
-  Check,
   ChevronLeft,
-  ChevronRight,
   LoaderCircle,
   Maximize,
   Minimize2,
-  Moon,
-  MoreHorizontal,
   Pause,
   PictureInPicture2,
   Play,
+  SkipForward,
   Volume2,
   VolumeX,
   X,
@@ -23,37 +17,37 @@ import {
 import { engineAudioOrdinal, usePlayer, playTitle } from "../store";
 import { AuxAudio, auxSupported } from "../player/audioTrack";
 import { attachAss } from "../player/ass";
+import { Curtain } from "./Curtain";
+import { Glow } from "./Glow";
+import { LineSearch } from "./LineSearch";
+import { OWN_SUBTITLES, spokenTracks, subtitleFile } from "../player/lines";
+import { Lettering } from "./Lettering";
+import { attachPgs } from "../player/pgs";
 import type { AssOverlay } from "../player/ass";
-import { invalidate } from "../aether/prefetch";
-import type { Autopilot, SubtitleRole } from "../types";
+import { invalidate, playbackPaths } from "../aether/prefetch";
+import type { Autopilot, Title } from "../types";
 import { api } from "../api";
+import { language, PlayerMenu, roleLabel } from "./PlayerMenu";
+import { EpisodePicker, PlaybackFacts, TheEnd } from "./PlayerExtras";
+import { useMediaSession, useSeekFrame, useSegments } from "../player/extras";
+import { usePrefs } from "../prefs";
+import { useDevices } from "../devices";
+import type { RemoteCommand } from "../devices";
+import { PartyButton, PartyLayer } from "./Party";
+import { DevicesButton } from "./Devices";
 import type { Experience } from "./Immersion";
-import { canBuffer, flushProgress, PlaybackEngine } from "../player/engine";
-import { formatTime } from "../types";
+import {
+  canBuffer,
+  canHear,
+  delayCues,
+  flushProgress,
+  PlaybackEngine,
+} from "../player/engine";
+import { episodeCode, formatTime } from "../types";
 import type { StreamMode } from "../store";
 
-const language = (value?: string) =>
-  ({
-    eng: "English",
-    en: "English",
-    deu: "Deutsch",
-    ger: "Deutsch",
-    de: "Deutsch",
-    fra: "Français",
-    fre: "Français",
-    spa: "Español",
-    jpn: "日本語",
-    und: "Unknown language",
-  })[value || ""] ||
-  value ||
-  "Unknown language";
-const roleLabel: Record<SubtitleRole, string> = {
-  full: "Full subtitles",
-  signs_songs: "Signs & Songs",
-  forced: "Forced only",
-  sdh: "SDH",
-  commentary: "Commentary",
-};
+type FlashIcon = "play" | "pause" | "back" | "forward";
+
 export function Player() {
   const state = usePlayer();
   const [experience, setExperience] = useState<Experience | null>(null);
@@ -73,22 +67,69 @@ export function Player() {
       .catch(() => {});
     return () => a.abort();
   }, [state.item?.id]);
+  const segments = useSegments(state.item);
+  const { skipIntro, autoplayNext, glow } = usePrefs();
+  const credits = segments.find((s) => s.kind === "credits");
+  // A scene after the credits keeps its place: the offer then waits for the real end.
+  const lastMinutes =
+    credits && state.duration - credits.end_seconds < 25
+      ? Math.min(credits.start_seconds + 2, state.duration - 30)
+      : state.duration - 30;
   const nearingEnd =
     state.item?.kind === "episode" &&
     state.duration > 30 &&
-    state.position >= state.duration - 30;
+    state.position >= lastMinutes;
+  // Three episodes nobody touched anything for: someone may have fallen asleep.
+  const alone = useRef(0);
   useEffect(() => {
-    if (!nearingEnd || !state.playing || dismissed || !experience?.next_episode)
+    const here = () => (alone.current = 0);
+    window.addEventListener("pointerdown", here);
+    window.addEventListener("keydown", here);
+    return () => {
+      window.removeEventListener("pointerdown", here);
+      window.removeEventListener("keydown", here);
+    };
+  }, []);
+  const asleep = alone.current >= 3;
+  const movesOn = autoplayNext && state.sleep !== "end" && !asleep;
+  useEffect(() => {
+    if (
+      !nearingEnd ||
+      // The file may run out before the countdown does.
+      !(state.playing || state.position >= state.duration - 1) ||
+      dismissed ||
+      !movesOn ||
+      !experience?.next_episode
+    )
       return;
     const timer = setInterval(
       () => setCountdown((n) => Math.max(0, n - 1)),
       1000,
     );
     return () => clearInterval(timer);
-  }, [nearingEnd, state.playing, dismissed, experience?.next_episode]);
+  }, [
+    nearingEnd,
+    state.playing || state.position >= state.duration - 1,
+    dismissed,
+    movesOn,
+    experience?.next_episode,
+  ]);
+  const upNext = experience?.next_episode?.id;
+  useEffect(() => {
+    // The server opens the next file early, so the next episode starts at once.
+    if (!nearingEnd || !upNext) return;
+    api(playbackPaths(upNext, state.profileId).prewarm, {
+      method: "POST",
+    }).catch(() => {});
+  }, [nearingEnd, upNext, state.profileId]);
+  useEffect(() => {
+    // Going back before the offer brings it back with a full countdown.
+    if (!nearingEnd) setCountdown(10);
+  }, [nearingEnd]);
   useEffect(() => {
     if (countdown !== 0 || dismissed || !experience?.next_episode) return;
     setDismissed(true);
+    alone.current++;
     window.dispatchEvent(new Event("player-save"));
     void flushProgress()
       .then(() =>
@@ -99,7 +140,8 @@ export function Player() {
             profile_id: state.profileId,
             position_ticks: Math.floor(state.position * 10000000),
             stopped: true,
-            completed: true,
+            // Only a near-the-end hand-off completes the episode; mid-episode skips do not.
+            completed: nearingEnd,
           }),
         }),
       )
@@ -135,18 +177,59 @@ export function Player() {
   const engine = useRef<PlaybackEngine | null>(null);
   const surface = useRef<HTMLElement>(null);
   const [scrubbing, setScrubbing] = useState<number | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
   const [pipAvailable, setPipAvailable] = useState(false);
   const [controls, setControls] = useState(true);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [menuPane, setMenuPane] = useState("root");
+  /** The title whose picture has been on screen; until then the curtain is down. */
+  const [opened, setOpened] = useState<string>();
+  const curtain = opened !== item?.id;
+  const [settingsOpen, setMenuOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const menuOpen = settingsOpen || pickerOpen;
   const [activity, setActivity] = useState(0);
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [buffered, setBuffered] = useState(0);
+  const [flash, setFlash] = useState<{ icon: FlashIcon; n: number } | null>(
+    null,
+  );
+  const [pausedLong, setPausedLong] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [facts, setFacts] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const [fast, setFast] = useState(false);
+  const [fill, setFill] = useState(false);
+  const [fillNote, setFillNote] = useState(0);
+  const changeFill = (next: boolean) => {
+    setFill(next);
+    setFillNote((n) => n + 1);
+  };
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef(0);
+  const spread = () => {
+    const [a, b] = [...fingers.current.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  };
+  const touch = useRef<{
+    x: number;
+    y: number;
+    timer: number;
+    handled: boolean;
+  } | null>(null);
+  const skipped = useRef(new Set<string>());
+  // Mirrors `help` for the window key handler, which must not be re-bound on every change.
+  const helpRef = useRef(false);
+  const helpReturn = useRef<HTMLElement | null>(null);
+  const lastTap = useRef<{ time: number; side: number } | null>(null);
+  const tapTimer = useRef(0);
+  const shownBeforeTap = useRef(false);
   const reveal = () => {
     setControls(true);
     setActivity((n) => n + 1);
   };
+  const pulse = (icon: FlashIcon) =>
+    setFlash((f) => ({ icon, n: (f?.n ?? 0) + 1 }));
   const chromeVisible =
     controls ||
     !playing ||
@@ -189,6 +272,19 @@ export function Player() {
     return () => document.removeEventListener("fullscreenchange", changed);
   }, []);
   useEffect(() => {
+    // The title card appears only after a pause has lasted, so a quick tap leaves the picture clean.
+    setPausedLong(false);
+    if (playing || loading || !expanded) return;
+    const timer = setTimeout(() => setPausedLong(true), 1500);
+    return () => clearTimeout(timer);
+  }, [playing, loading, expanded]);
+  useEffect(() => {
+    if (!expanded) {
+      helpRef.current = false;
+      setHelp(false);
+    }
+  }, [expanded]);
+  useEffect(() => {
     const current = usePlayer.getState();
     if (!current.item || !current.source || !video.current) return;
     if (
@@ -225,6 +321,7 @@ export function Player() {
       current.audioIndex,
       current.position,
       current.engineNight,
+      current.quality,
     );
     engine.current = instance;
     const save = () => instance.save(true);
@@ -235,20 +332,34 @@ export function Player() {
       engine.current = null;
     };
     // Layout and browsing state deliberately do not participate in the source lifetime.
-  }, [state.nonce, state.mode, state.audioIndex, state.engineNight, item?.id]);
+  }, [
+    state.nonce,
+    state.mode,
+    state.audioIndex,
+    state.engineNight,
+    state.quality,
+    item?.id,
+  ]);
   // Reload at the same position with the wanted audio inside the video stream.
   // This is the path used before seamless switching existed and its fallback now.
   const fallbackTo = (want: { ordinal: number; night: boolean }) => {
     const current = usePlayer.getState();
     const containerDefault = engineAudioOrdinal(current.source, null);
+    const plain =
+      want.ordinal === containerDefault &&
+      canHear(
+        current.source?.MediaStreams.filter((s) => s.Type === "Audio")[
+          want.ordinal
+        ]?.Codec,
+      );
     current.patch({
       aux: null,
       seamless: "fallback",
       night: want.night,
       engineNight: want.night,
-      audioIndex: want.ordinal === containerDefault ? null : want.ordinal,
-      ...(want.ordinal === containerDefault && !want.night
-        ? { mode: "direct" as const }
+      audioIndex: plain ? null : want.ordinal,
+      ...(plain && !want.night
+        ? { mode: "direct" as const, quality: null }
         : {}),
       error: "",
     });
@@ -280,6 +391,8 @@ export function Player() {
       current.item.id,
       want.ordinal,
       want.night,
+      // Before the picture has a timeline, its clock still says zero.
+      video.current.readyState ? video.current.currentTime : current.position,
       () => {
         if (aux.current === instance)
           usePlayer.getState().patch({ seamless: "active" });
@@ -303,6 +416,11 @@ export function Player() {
   useEffect(() => {
     const index = state.subtitleIndex;
     const current = usePlayer.getState();
+    if (index === OWN_SUBTITLES) {
+      if (current.ownSubtitles)
+        engine.current?.ownSubtitles(current.ownSubtitles.text);
+      return;
+    }
     const codec = (
       current.autopilot?.subtitles.find((t) => t.index === index)?.codec ||
       current.source?.MediaStreams.find(
@@ -310,6 +428,19 @@ export function Player() {
       )?.Codec ||
       ""
     ).toLowerCase();
+    if (codec.includes("pgs") && index != null && video.current) {
+      engine.current?.subtitle(null);
+      return attachPgs(
+        video.current,
+        current.item!.id,
+        index,
+        () => usePlayer.getState().subtitleDelay,
+        () =>
+          usePlayer
+            .getState()
+            .patch({ error: "Subtitles could not load. Try again." }),
+      );
+    }
     if (
       index == null ||
       !["ass", "ssa"].includes(codec) ||
@@ -319,28 +450,35 @@ export function Player() {
       engine.current?.subtitle(index);
       return;
     }
-    // Styled tracks render through libass over the video; WebVTT is the fallback.
-    engine.current?.subtitle(null);
+    // Styled tracks render through libass over the video; plain text stands in until then.
+    engine.current?.subtitle(index);
     const controller = new AbortController();
     let overlay: AssOverlay | undefined;
+    const stop = usePlayer.subscribe((s) => overlay?.delay(s.subtitleDelay));
     attachAss(video.current, current.item.id, index, controller.signal)
       .then((attached) => {
         if (controller.signal.aborted) attached.destroy();
-        else overlay = attached;
+        else {
+          overlay = attached;
+          engine.current?.subtitle(null);
+          overlay.delay(usePlayer.getState().subtitleDelay);
+        }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) engine.current?.subtitle(index);
-      });
+      // The plain text simply stays.
+      .catch(() => {});
     return () => {
       controller.abort();
+      stop();
       overlay?.destroy();
     };
   }, [
     state.nonce,
     state.subtitleIndex,
+    state.ownSubtitles,
     state.mode,
     state.audioIndex,
     state.engineNight,
+    state.quality,
   ]);
   useEffect(() => {
     if (aux.current) aux.current.setVolume(volume, muted);
@@ -366,19 +504,136 @@ export function Player() {
       if (before?.isConnected) before.focus({ preventScroll: true });
     };
   }, [expanded]);
+  useEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    // A new source falls back to the default rate, so both carry the choice.
+    v.defaultPlaybackRate = v.playbackRate = fast ? 2 : state.rate;
+  }, [state.rate, fast, state.nonce, state.mode, item?.id]);
+  useEffect(() => {
+    for (const track of video.current?.textTracks || [])
+      delayCues(track, state.subtitleDelay);
+  }, [state.subtitleDelay]);
+  useEffect(() => {
+    if (typeof state.sleep !== "number") return;
+    const timer = setTimeout(
+      () => {
+        video.current?.pause();
+        patch({ sleep: null });
+        window.dispatchEvent(
+          new CustomEvent("kodiac-notice", {
+            detail: "Sleep timer: playback is paused. Good night.",
+          }),
+        );
+      },
+      Math.max(0, state.sleep - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [state.sleep, patch]);
+  const range = segments.find(
+    (s) =>
+      position >= s.start_seconds &&
+      position < s.end_seconds - 1 &&
+      !(s.kind === "credits" && nearingEnd && experience?.next_episode),
+  );
+  const skipRange = () => {
+    if (range) engine.current?.seek(range.end_seconds);
+  };
+  const skipRef = useRef(skipRange);
+  skipRef.current = skipRange;
+  useEffect(() => {
+    if (!skipIntro || !range || range.kind === "credits" || loading) return;
+    // Once per range: seeking back into an intro means wanting to see it.
+    const key = `${item?.id}:${range.kind}`;
+    if (skipped.current.has(key)) return;
+    skipped.current.add(key);
+    skipRef.current();
+    pulse("forward");
+  }, [skipIntro, range?.kind, loading, item?.id]);
   const togglePlay = () => {
-    if (video.current?.paused)
+    if (video.current?.paused) {
+      pulse("play");
       video.current
         .play()
         .catch(() => patch({ error: "Press play to start playback." }));
-    else video.current?.pause();
+    } else {
+      pulse("pause");
+      video.current?.pause();
+    }
   };
+  const seekBy = (delta: number) => {
+    engine.current?.seek((video.current?.currentTime || 0) + delta);
+    pulse(delta < 0 ? "back" : "forward");
+  };
+  const openHelp = () => {
+    helpReturn.current = document.activeElement as HTMLElement | null;
+    helpRef.current = true;
+    setHelp(true);
+  };
+  const closeHelp = () => {
+    helpRef.current = false;
+    setHelp(false);
+    helpReturn.current?.focus();
+  };
+  // Same path as the prompt's button: the countdown effect saves and starts the next episode.
+  const nextEpisode = experience?.next_episode ?? null;
+  const finished =
+    duration > 30 && position >= duration - 0.5 && !playing && !nextEpisode;
+  const nextRef = useRef<Title | null>(null);
+  nextRef.current = nextEpisode;
+  const playNext = () => {
+    setDismissed(false);
+    setCountdown(0);
+  };
+  const playEpisode = (episode: Title) => {
+    window.dispatchEvent(new Event("player-save"));
+    void flushProgress()
+      .then(() => playTitle(episode))
+      .catch(() =>
+        patch({ error: "That episode could not start. Try again." }),
+      );
+  };
+  const remote = useRef<(event: Event) => void>(() => {});
+  remote.current = (event) => {
+    const { action, value } = (event as CustomEvent<RemoteCommand>).detail;
+    const v = video.current;
+    if (!v || !usePlayer.getState().item) return;
+    if (action === "play") void v.play().catch(() => {});
+    else if (action === "pause") v.pause();
+    else if (action === "seek" && value != null) engine.current?.seek(value);
+    else if (action === "volume" && value != null)
+      patch({ volume: Math.min(1, value), muted: false });
+    else if (action === "next" && nextEpisode) playNext();
+  };
+  useEffect(() => {
+    const obey = (event: Event) => remote.current(event);
+    window.addEventListener("kodiac-remote", obey);
+    return () => window.removeEventListener("kodiac-remote", obey);
+  }, []);
+  const hasNext = Boolean(nextEpisode);
+  useEffect(() => useDevices.setState({ hasNext }), [hasNext]);
+  useMediaSession({
+    toggle: (play) =>
+      play
+        ? void video.current?.play().catch(() => {})
+        : video.current?.pause(),
+    seekBy,
+    seekTo: (seconds) => engine.current?.seek(seconds),
+    next: nextEpisode ? playNext : null,
+  });
   useEffect(() => {
     if (!item) return;
     const keydown = (event: KeyboardEvent) => {
       if (expanded) {
         reveal();
         if (event.key === "Tab") setKeyboardFocus(true);
+      }
+      if (helpRef.current && expanded) {
+        if (event.key === "Escape" || event.key === "?") {
+          event.preventDefault();
+          closeHelp();
+        }
+        return;
       }
       if (
         (event.target as HTMLElement).closest(
@@ -395,25 +650,75 @@ export function Player() {
         return;
       }
       if (!expanded) return;
-      if (event.key === " " || event.key.toLowerCase() === "k") {
+      const key = event.key.toLowerCase();
+      if (event.key === " " || key === "k") {
         if (
           event.key === " " &&
           (event.target as HTMLElement).closest("button")
         )
           return;
         event.preventDefault();
-        if (video.current?.paused) void video.current.play();
-        else video.current?.pause();
+        if (video.current?.paused) {
+          pulse("play");
+          void video.current.play();
+        } else {
+          pulse("pause");
+          video.current?.pause();
+        }
       }
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      if (key === "arrowleft" || key === "j") {
+        event.preventDefault();
+        seekBy(-10);
+      }
+      if (key === "arrowright" || key === "l") {
+        event.preventDefault();
+        seekBy(10);
+      }
+      if (key === "arrowup" || key === "arrowdown") {
+        event.preventDefault();
+        const current = usePlayer.getState();
+        const step = key === "arrowup" ? 0.05 : -0.05;
+        // Whole 5 percent steps, so repeated presses never drift.
+        patch({
+          volume: Math.min(
+            1,
+            Math.max(0, Math.round((current.volume + step) * 20) / 20),
+          ),
+          muted: false,
+        });
+      }
+      if (key === "f") void fullscreenToggle();
+      if (key === "z") {
+        setFill((f) => !f);
+        setFillNote((n) => n + 1);
+      }
+      if (key === "n" && nextRef.current) playNext();
+      if (key === "?") openHelp();
+      if (key === "s") skipRef.current();
+      if (key === "i") setFacts((f) => !f);
+      if (key === "q" && spokenTracks(usePlayer.getState().source).length) {
+        event.preventDefault();
+        setSearching(true);
+      }
+      if (event.key === "<" || event.key === ">") {
+        const steps = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+        const at = steps.indexOf(usePlayer.getState().rate);
+        patch({
+          rate: steps[
+            Math.max(
+              0,
+              Math.min(steps.length - 1, at + (event.key === ">" ? 1 : -1)),
+            )
+          ],
+        });
+      }
+      if (/^[0-9]$/.test(event.key)) {
         event.preventDefault();
         engine.current?.seek(
-          (video.current?.currentTime || 0) +
-            (event.key === "ArrowLeft" ? -10 : 10),
+          (usePlayer.getState().duration * Number(event.key)) / 10,
         );
       }
-      if (event.key.toLowerCase() === "m")
-        patch({ muted: !usePlayer.getState().muted });
+      if (key === "m") patch({ muted: !usePlayer.getState().muted });
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
@@ -471,7 +776,9 @@ export function Player() {
       error: "",
       // The video stream already carries exactly this: no second element needed.
       aux:
-        ordinal === own && night === current.engineNight
+        ordinal === own &&
+        night === current.engineNight &&
+        (current.mode === "transcode" || canHear(audioTracks[ordinal]?.Codec))
           ? null
           : { ordinal, night },
     });
@@ -484,6 +791,7 @@ export function Player() {
     if (mode !== "direct" && !canBuffer(mode, item, audio)) return;
     patch({
       mode,
+      quality: mode === "transcode" ? state.quality : null,
       error: "",
       start: position,
       ...(mode === "direct"
@@ -492,6 +800,18 @@ export function Player() {
     });
     // Direct play carries only the container default; keep the chosen audio beside it.
     if (mode === "direct") applyAudio(currentAudio, state.night);
+  };
+  const changeQuality = (quality: number | null) => {
+    if (quality == null) {
+      settings("direct");
+      return;
+    }
+    if (!item) return;
+    const audio = state.engineNight
+      ? "aac"
+      : audioTracks[state.audioIndex ?? 0]?.Codec;
+    if (canBuffer("transcode", item, audio))
+      patch({ quality, mode: "transcode", start: position, error: "" });
   };
   const changeAudio = (value: string) => {
     const ordinal = Number(value);
@@ -518,9 +838,27 @@ export function Player() {
   const changeSubtitle = (value: string) => {
     const index = Number(value) === -1 ? null : Number(value);
     patch({ subtitleIndex: index, subtitleManual: true });
+    // The server knows nothing of a file from this device.
+    if (index === OWN_SUBTITLES) return;
     void remember(
       index == null ? { subtitles_off: true } : { subtitle_index: index },
     );
+  };
+  const openSubtitles = async (file?: File) => {
+    // A subtitle file with a whole season in it is still far below this.
+    const text =
+      file && file.size < 8_000_000
+        ? subtitleFile(await file.arrayBuffer())
+        : null;
+    if (file && text)
+      patch({
+        ownSubtitles: { name: file.name, text },
+        subtitleIndex: OWN_SUBTITLES,
+        subtitleManual: true,
+        subtitleDelay: 0,
+      });
+    else if (file)
+      patch({ error: "This file holds no SRT or WebVTT subtitles." });
   };
   const subtitleRole = (index: number) =>
     autopilot?.subtitles.find((t) => t.index === index)?.role;
@@ -534,14 +872,23 @@ export function Player() {
       ? autopilot.decision.subtitle_status
       : state.subtitleIndex == null
         ? "Off · Manual"
-        : `Manual · ${roleLabel[subtitleRole(state.subtitleIndex) || "full"]}`;
-  const soundStatus = state.night ? "Night mode" : "Studio Original";
+        : state.subtitleIndex === OWN_SUBTITLES
+          ? state.ownSubtitles?.name || "Your file"
+          : `Manual · ${roleLabel[subtitleRole(state.subtitleIndex) || "full"]}`;
   const fullscreenToggle = async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
-      else if (surface.current?.requestFullscreen)
+      else if (surface.current?.requestFullscreen) {
         await surface.current.requestFullscreen();
-      else {
+        // Phones turn the picture; everything else refuses, which is fine.
+        await (
+          screen.orientation as ScreenOrientation & {
+            lock?: (o: string) => Promise<void>;
+          }
+        )
+          .lock?.("landscape")
+          .catch(() => {});
+      } else {
         const v = video.current as
           (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
         if (v?.webkitEnterFullscreen) v.webkitEnterFullscreen();
@@ -551,21 +898,63 @@ export function Player() {
       patch({ error: "Fullscreen is unavailable in this browser." });
     }
   };
-  const intro = experience?.chapters?.find((c) =>
-    /intro|opening/i.test(c.tags?.title || ""),
-  );
-  const showIntro =
-    intro &&
-    position >= Number(intro.start_time) &&
-    position < Number(intro.end_time);
+  const chapterAt = (t: number) =>
+    experience?.chapters.find(
+      (c) => t >= Number(c.start_time) && t < Number(c.end_time),
+    )?.tags?.title;
+  const shown = scrubbing ?? position;
+  const bubbleAt = scrubbing ?? hover;
+  const seekFrame = useSeekFrame(item, expanded ? bubbleAt : null);
+  const cast = (experience?.people ?? [])
+    .filter((p) => p.photo && p.role.toLowerCase() !== "director")
+    .slice(0, 4);
+  const kicker = !item
+    ? ""
+    : item.kind === "episode"
+      ? [
+          item.show_title || item.series_name,
+          episodeCode(
+            item.season_number,
+            item.episode_number,
+            item.episode_label,
+          ),
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : item.year
+        ? String(item.year)
+        : "";
   return (
     <section
       ref={surface}
       className={`player ${item ? "is-active" : ""} ${expanded ? "is-expanded" : "is-docked"} ${chromeVisible ? "controls-visible" : "controls-hidden"}`}
       aria-label={expanded ? "Cinema player" : "Mini player"}
       aria-hidden={!item}
-      onPointerMove={reveal}
-      onPointerDown={() => setKeyboardFocus(false)}
+      onPointerMove={(e) => {
+        reveal();
+        if (!fingers.current.has(e.pointerId)) return;
+        fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const change = pinch.current ? spread() / pinch.current : 1;
+        if (change > 1.2 || change < 0.83) {
+          changeFill(change > 1);
+          pinch.current = 0;
+        }
+      }}
+      onPointerDown={(e) => {
+        setKeyboardFocus(false);
+        if (e.pointerType !== "touch" || !expanded) return;
+        // Two fingers fill the screen or show the whole picture again.
+        if (e.isPrimary) fingers.current.clear();
+        fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        pinch.current = spread();
+        if (pinch.current && touch.current) {
+          clearTimeout(touch.current.timer);
+          touch.current.handled = true;
+          setFast(false);
+        }
+      }}
+      onPointerUp={(e) => fingers.current.delete(e.pointerId)}
+      onPointerCancel={(e) => fingers.current.delete(e.pointerId)}
       onKeyDown={(e) => {
         reveal();
         if (e.key === "Tab") setKeyboardFocus(true);
@@ -574,18 +963,97 @@ export function Player() {
         if (!e.currentTarget.contains(e.relatedTarget)) setKeyboardFocus(false);
       }}
     >
+      <input
+        ref={picker}
+        type="file"
+        hidden
+        aria-label="Subtitle file"
+        accept=".srt,.vtt,text/vtt,text/plain,application/x-subrip"
+        onChange={(e) => {
+          void openSubtitles(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
       <div className="video-stage">
+        {expanded && glow && <Glow video={video} />}
         <video
           ref={video}
           id="persistent-video"
           playsInline
           preload="metadata"
           data-seamless={state.seamless}
+          data-fill={fill || undefined}
+          onPlaying={() => setOpened(usePlayer.getState().item?.id)}
           aria-label={item ? `Playing ${item.title}` : "Video player"}
-          onClick={() => {
+          onPointerDown={(e) => {
+            // A finger also moves, which reveals the controls before the click arrives.
+            shownBeforeTap.current = chromeVisible;
+            if (e.pointerType !== "touch" || !expanded) return;
+            if (!e.isPrimary) return;
+            // Holding a finger down plays at double speed until it is lifted.
+            const start = {
+              x: e.clientX,
+              y: e.clientY,
+              handled: false,
+              timer: window.setTimeout(() => {
+                if (video.current?.paused) return;
+                start.handled = true;
+                setFast(true);
+              }, 500),
+            };
+            touch.current = start;
+          }}
+          onPointerMove={(e) => {
+            const start = touch.current;
+            if (
+              start &&
+              Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12
+            )
+              clearTimeout(start.timer);
+          }}
+          onPointerCancel={() => {
+            clearTimeout(touch.current?.timer);
+            setFast(false);
+          }}
+          onPointerUp={(e) => {
+            const start = touch.current;
+            if (!start) return;
+            clearTimeout(start.timer);
+            setFast(false);
+            const down = e.clientY - start.y;
+            if (
+              !start.handled &&
+              down > 110 &&
+              Math.abs(e.clientX - start.x) < 80
+            ) {
+              start.handled = true;
+              void dock();
+            }
+          }}
+          onClick={(e) => {
+            if (touch.current?.handled) {
+              touch.current = null;
+              return;
+            }
             if (expanded && matchMedia("(pointer: coarse)").matches) {
-              setControls((v) => !v);
-              setActivity((n) => n + 1);
+              // Left or right third double-tap seeks; a single tap toggles the controls.
+              const rect = e.currentTarget.getBoundingClientRect();
+              const x = (e.clientX - rect.left) / rect.width;
+              const side = x < 1 / 3 ? -10 : x > 2 / 3 ? 10 : 0;
+              const last = lastTap.current;
+              window.clearTimeout(tapTimer.current);
+              if (side && last?.side === side && Date.now() - last.time < 350) {
+                lastTap.current = null;
+                seekBy(side);
+                reveal();
+              } else {
+                lastTap.current = { time: Date.now(), side };
+                const show = !shownBeforeTap.current;
+                tapTimer.current = window.setTimeout(() => {
+                  setControls(show);
+                  setActivity((n) => n + 1);
+                }, 250);
+              }
             } else {
               togglePlay();
               reveal();
@@ -609,30 +1077,173 @@ export function Player() {
             }
           }}
         />
-        {expanded && showIntro && (
-          <button
-            className="skip-intro glass-button"
-            onClick={() => engine.current?.seek(Number(intro.end_time))}
-          >
-            Skip intro
+        {expanded && flash && (
+          <div key={flash.n} className="seek-flash" aria-hidden="true">
+            {flash.icon === "play" ? (
+              <Play size={34} fill="currentColor" />
+            ) : flash.icon === "pause" ? (
+              <Pause size={34} fill="currentColor" />
+            ) : (
+              <Skip direction={flash.icon} />
+            )}
+          </div>
+        )}
+        {expanded && range && (
+          <button className="skip-intro glass-button" onClick={skipRange}>
+            Skip {range.kind} <SkipForward size={17} />
           </button>
         )}
-        {expanded && nearingEnd && experience?.next_episode && !dismissed && (
+        {expanded && fast && (
+          <div className="fast-badge" role="status">
+            2× speed
+          </div>
+        )}
+        {expanded && fillNote > 0 && (
+          <div
+            key={fillNote}
+            className="fast-badge is-brief"
+            role="status"
+            onAnimationEnd={() => setFillNote(0)}
+          >
+            {fill ? "Fills the screen" : "Whole picture"}
+          </div>
+        )}
+        {expanded && searching && item && (
+          <LineSearch
+            key={item.id}
+            item={item}
+            source={source}
+            spoken={
+              source?.MediaStreams.filter((s) => s.Type === "Audio")[
+                currentAudio
+              ]?.Language
+            }
+            now={position}
+            onSeek={(to) => {
+              engine.current?.seek(to);
+              if (matchMedia("(max-width: 640px)").matches) setSearching(false);
+            }}
+            onClose={() => setSearching(false)}
+          />
+        )}
+        {expanded && facts && (
+          <PlaybackFacts video={video} onClose={() => setFacts(false)} />
+        )}
+        {expanded && nearingEnd && nextEpisode && !dismissed && (
           <div className="episode-prompt glass" role="status">
-            <h3>Next episode in {countdown}s</h3>
-            <p>{experience.next_episode.title}</p>
-            <button className="primary-button" onClick={() => setCountdown(0)}>
-              Play next episode
-            </button>
-            <button className="text-button" onClick={() => setDismissed(true)}>
-              Keep watching
-            </button>
+            {nextEpisode.still_url && (
+              <img
+                className="prompt-still"
+                src={nextEpisode.still_url}
+                alt=""
+              />
+            )}
+            <div className="prompt-body">
+              <h3>
+                {movesOn
+                  ? `Next episode in ${countdown}s`
+                  : asleep
+                    ? "Still watching?"
+                    : "Next episode"}
+              </h3>
+              <p>{nextEpisode.title}</p>
+              {movesOn && (
+                <span className="prompt-bar" aria-hidden="true">
+                  <span style={{ transform: `scaleX(${countdown / 10})` }} />
+                </span>
+              )}
+              <button className="primary-button" onClick={playNext}>
+                Play next episode
+              </button>
+              <button
+                className="text-button"
+                onClick={() => setDismissed(true)}
+              >
+                Keep watching
+              </button>
+            </div>
+          </div>
+        )}
+        {expanded && item && finished && (
+          <TheEnd item={item} onPlay={playEpisode} />
+        )}
+        {expanded && <PartyLayer controls={controls} />}
+        {expanded && help && (
+          <div
+            className="shortcuts glass"
+            role="dialog"
+            aria-label="Keyboard shortcuts"
+          >
+            <div className="shortcuts-head">
+              <h2>Keyboard shortcuts</h2>
+              <button
+                className="icon-button"
+                aria-label="Close shortcuts"
+                autoFocus
+                onClick={closeHelp}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <dl>
+              <div>
+                <dt>Space, K</dt>
+                <dd>Play or pause</dd>
+              </div>
+              <div>
+                <dt>← →, J L</dt>
+                <dd>Back or forward 10 seconds</dd>
+              </div>
+              <div>
+                <dt>↑ ↓</dt>
+                <dd>Volume</dd>
+              </div>
+              <div>
+                <dt>0 to 9</dt>
+                <dd>Jump to 0 to 90 percent</dd>
+              </div>
+              <div>
+                <dt>M, F, N</dt>
+                <dd>Mute, fullscreen, next episode</dd>
+              </div>
+              <div>
+                <dt>Z</dt>
+                <dd>Fill the screen or show the whole picture</dd>
+              </div>
+              <div>
+                <dt>S</dt>
+                <dd>Skip intro, recap or credits</dd>
+              </div>
+              <div>
+                <dt>&lt; &gt;</dt>
+                <dd>Slower or faster</dd>
+              </div>
+              <div>
+                <dt>Q</dt>
+                <dd>Find a scene by what is said</dd>
+              </div>
+              <div>
+                <dt>I</dt>
+                <dd>Playback details</dd>
+              </div>
+              <div>
+                <dt>Esc</dt>
+                <dd>Back to browsing</dd>
+              </div>
+            </dl>
           </div>
         )}
         {expanded && loading && (
-          <div className="video-loading" role="status">
-            <LoaderCircle className="spin" size={28} />
-            <span>Loading video…</span>
+          <div
+            className={`video-loading ${curtain ? "is-curtain" : ""}`}
+            role="status"
+          >
+            {curtain && item ? (
+              <Curtain item={item} />
+            ) : (
+              <LoaderCircle className="spin" size={40} strokeWidth={1.5} />
+            )}
+            <span className="sr-only">Loading video…</span>
           </div>
         )}
       </div>
@@ -647,10 +1258,11 @@ export function Player() {
               >
                 <ChevronLeft size={24} />
               </button>
-              <div>
+              <div className="cinema-title">
+                {kicker && <span>{kicker}</span>}
                 <strong>{item.title}</strong>
-                <span>{item.show_title || item.series_name || item.year}</span>
               </div>
+              <PartyButton />
               <button
                 className="icon-button"
                 onClick={() => void dock()}
@@ -660,6 +1272,35 @@ export function Player() {
               </button>
             </header>
           )}
+          {expanded &&
+            pausedLong &&
+            !menuOpen &&
+            !finished &&
+            (item.overview || item.plot) && (
+              <div className="pause-info">
+                <strong>
+                  <Lettering item={item} />
+                </strong>
+                {item.show_id && <span>{item.title}</span>}
+                <p>{item.overview || item.plot}</p>
+                {cast.length > 0 && (
+                  <ul aria-label="Cast">
+                    {cast.map((p) => (
+                      <li key={p.name}>
+                        <img
+                          src={`/api/v1/people/${encodeURIComponent(p.name)}/photo`}
+                          alt=""
+                        />
+                        <span>
+                          {p.name}
+                          {p.role !== "Actor" && <small>{p.role}</small>}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           <div className="player-panel">
             {!expanded && (
               <div className="now-playing">
@@ -667,13 +1308,23 @@ export function Player() {
                 <span>{item.show_title || item.year}</span>
               </div>
             )}
-            <div className="scrubber">
+            <div
+              className={`scrubber ${scrubbing !== null ? "is-scrubbing" : ""}`}
+              onPointerMove={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setHover(
+                  duration *
+                    Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+                );
+              }}
+              onPointerLeave={() => setHover(null)}
+            >
               <Slider.Root
                 className="slider"
                 min={0}
                 max={Math.max(duration, 1)}
                 step={0.1}
-                value={[scrubbing ?? position]}
+                value={[shown]}
                 onValueChange={([value]) => {
                   setScrubbing(value);
                   reveal();
@@ -693,358 +1344,226 @@ export function Player() {
                     }}
                   />
                   <Slider.Range className="slider-range" />
+                  {duration > 0 &&
+                    segments.map((s) => (
+                      <span
+                        key={s.kind}
+                        className="segment-mark"
+                        style={{
+                          left: `${(s.start_seconds / duration) * 100}%`,
+                          width: `${((s.end_seconds - s.start_seconds) / duration) * 100}%`,
+                        }}
+                      />
+                    ))}
+                  {experience?.chapters
+                    .map((c) => Number(c.start_time))
+                    .filter((t) => t > 0 && duration > 0)
+                    .map((t) => (
+                      <span
+                        key={t}
+                        className="chapter-tick"
+                        style={{ left: `${(t / duration) * 100}%` }}
+                      />
+                    ))}
                 </Slider.Track>
                 <Slider.Thumb
                   className="slider-thumb"
                   aria-label="Playback position"
-                  aria-valuetext={`${formatTime(scrubbing ?? position)} of ${formatTime(duration)}`}
+                  aria-valuetext={`${formatTime(shown)} of ${formatTime(duration)}`}
                 />
               </Slider.Root>
-              <div className="timeline-times">
-                <span>{formatTime(scrubbing ?? position)}</span>
-                <span>
-                  −{formatTime(Math.max(0, duration - (scrubbing ?? position)))}
-                </span>
-              </div>
-            </div>
-            <div className="transport">
-              <button
-                className="icon-button skip"
-                onClick={() => {
-                  engine.current?.seek(position - 10);
-                  reveal();
-                }}
-                aria-label="Back 10 seconds"
-              >
-                <Skip direction="back" />
-              </button>
-              <button
-                className="play-toggle"
-                onClick={() => {
-                  togglePlay();
-                  reveal();
-                }}
-                aria-label={playing ? "Pause" : "Play"}
-              >
-                {playing ? (
-                  <Pause size={28} fill="currentColor" />
-                ) : (
-                  <Play size={28} fill="currentColor" />
-                )}
-              </button>
-              <button
-                className="icon-button skip"
-                onClick={() => {
-                  engine.current?.seek(position + 10);
-                  reveal();
-                }}
-                aria-label="Forward 10 seconds"
-              >
-                <Skip direction="forward" />
-              </button>
-            </div>
-            <div className="volume-control">
-              <button
-                className="icon-button"
-                onClick={() => patch({ muted: !muted })}
-                aria-label={muted ? "Unmute" : "Mute"}
-              >
-                {muted || volume === 0 ? (
-                  <VolumeX size={21} />
-                ) : (
-                  <Volume2 size={21} />
-                )}
-              </button>
-              <Slider.Root
-                className="slider volume-slider"
-                min={0}
-                max={1}
-                step={0.01}
-                value={[muted ? 0 : volume]}
-                onValueChange={([value]) =>
-                  patch({ volume: value, muted: false })
-                }
-              >
-                <Slider.Track className="slider-track">
-                  <Slider.Range className="slider-range" />
-                </Slider.Track>
-                <Slider.Thumb
-                  className="slider-thumb"
-                  aria-label="Volume"
-                  aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)} percent`}
-                />
-              </Slider.Root>
-            </div>
-            <div className="player-actions">
-              <Menu.Root
-                open={menuOpen}
-                onOpenChange={(v) => {
-                  setMenuOpen(v);
-                  setMenuPane("root");
-                  reveal();
-                }}
-              >
-                <Menu.Trigger asChild>
-                  <button
-                    className="icon-button"
-                    aria-label="Playback settings"
-                  >
-                    <MoreHorizontal size={25} />
-                  </button>
-                </Menu.Trigger>
-                <Menu.Portal container={expanded ? surface.current : undefined}>
-                  <Menu.Content
-                    className="menu playback-menu player-sheet glass"
-                    side="top"
-                    sideOffset={12}
-                    align="end"
-                    aria-label="Audio, subtitles and sound"
-                  >
-                    {menuPane === "root" ? (
-                      <>
-                        <Menu.Item
-                          className="menu-item sheet-row"
-                          aria-label={`Audio: ${audioStatus}`}
-                          onSelect={(e) => {
-                            e.preventDefault();
-                            setMenuPane("audio");
-                          }}
-                        >
-                          <AudioLines size={18} />
-                          <span className="sheet-copy">
-                            <strong>Audio</strong>
-                            <small data-testid="audio-status">
-                              {audioStatus}
-                            </small>
-                          </span>
-                          <ChevronRight size={16} />
-                        </Menu.Item>
-                        <Menu.Item
-                          className="menu-item sheet-row"
-                          aria-label={`Subtitles: ${subtitleStatus}`}
-                          onSelect={(e) => {
-                            e.preventDefault();
-                            setMenuPane("subtitles");
-                          }}
-                        >
-                          <Captions size={18} />
-                          <span className="sheet-copy">
-                            <strong>Subtitles</strong>
-                            <small data-testid="subtitle-status">
-                              {subtitleStatus}
-                            </small>
-                          </span>
-                          <ChevronRight size={16} />
-                        </Menu.Item>
-                        <Menu.CheckboxItem
-                          className="menu-item sheet-row"
-                          aria-label={`Sound: ${soundStatus}`}
-                          checked={state.night}
-                          disabled={!audioTracks.length}
-                          onCheckedChange={(checked) =>
-                            toggleNight(checked === true)
-                          }
-                          onSelect={(e) => e.preventDefault()}
-                        >
-                          <Moon size={18} />
-                          <span className="sheet-copy">
-                            <strong>Sound</strong>
-                            <small data-testid="sound-status">
-                              {soundStatus}
-                            </small>
-                          </span>
-                          <span
-                            className={`sheet-switch ${state.night ? "is-on" : ""}`}
-                            aria-hidden="true"
-                          />
-                        </Menu.CheckboxItem>
-                        <Menu.Separator className="menu-separator" />
-                        <Menu.Item
-                          className="menu-item sheet-advanced"
-                          onSelect={(e) => {
-                            e.preventDefault();
-                            setMenuPane("advanced");
-                          }}
-                        >
-                          Advanced
-                          <ChevronRight size={16} />
-                        </Menu.Item>
-                      </>
-                    ) : (
-                      <>
-                        <Menu.Item
-                          className="menu-item"
-                          onSelect={(e) => {
-                            e.preventDefault();
-                            setMenuPane("root");
-                          }}
-                        >
-                          <ChevronLeft size={17} /> Back
-                        </Menu.Item>
-                        <Menu.Separator className="menu-separator" />
-                        {menuPane === "audio" ? (
-                          <>
-                            <Menu.Label className="menu-label">
-                              Audio
-                            </Menu.Label>
-                            <Menu.RadioGroup
-                              value={String(currentAudio)}
-                              onValueChange={changeAudio}
-                            >
-                              {audioTracks.map((t, index) => (
-                                <Menu.RadioItem
-                                  key={t.Index}
-                                  value={String(index)}
-                                  className="menu-item"
-                                >
-                                  {language(t.Language)}
-                                  {t.Channels ? ` · ${t.Channels} ch` : ""}
-                                  <Menu.ItemIndicator>
-                                    <Check size={16} />
-                                  </Menu.ItemIndicator>
-                                </Menu.RadioItem>
-                              ))}
-                            </Menu.RadioGroup>
-                          </>
-                        ) : menuPane === "subtitles" ? (
-                          <>
-                            <Menu.Label className="menu-label">
-                              Subtitles
-                            </Menu.Label>
-                            <Menu.RadioGroup
-                              value={String(state.subtitleIndex ?? -1)}
-                              onValueChange={changeSubtitle}
-                            >
-                              <Menu.RadioItem className="menu-item" value="-1">
-                                Off
-                                <Menu.ItemIndicator>
-                                  <Check size={16} />
-                                </Menu.ItemIndicator>
-                              </Menu.RadioItem>
-                              {tracks
-                                .filter((s) => s.Type === "Subtitle")
-                                .map((t) => {
-                                  const role = subtitleRole(t.Index);
-                                  return (
-                                    <Menu.RadioItem
-                                      key={t.Index}
-                                      className="menu-item"
-                                      value={String(t.Index)}
-                                      disabled={!t.IsTextSubtitleStream}
-                                    >
-                                      {language(t.Language)}
-                                      {role && role !== "full"
-                                        ? ` · ${roleLabel[role]}`
-                                        : !role && t.IsForced
-                                          ? " · Forced"
-                                          : ""}
-                                      {!t.IsTextSubtitleStream
-                                        ? " · Native app only"
-                                        : ""}
-                                      <Menu.ItemIndicator>
-                                        <Check size={16} />
-                                      </Menu.ItemIndicator>
-                                    </Menu.RadioItem>
-                                  );
-                                })}
-                            </Menu.RadioGroup>
-                          </>
-                        ) : (
-                          <>
-                            <Menu.Label className="menu-label">
-                              Delivery
-                            </Menu.Label>
-                            <Menu.RadioGroup
-                              value={state.mode}
-                              onValueChange={(v) => settings(v as StreamMode)}
-                            >
-                              {(["direct", "remux", "transcode"] as const).map(
-                                (mode) => (
-                                  <Menu.RadioItem
-                                    key={mode}
-                                    className="menu-item"
-                                    value={mode}
-                                    disabled={
-                                      mode !== "direct" &&
-                                      !canBuffer(
-                                        mode,
-                                        item,
-                                        state.engineNight
-                                          ? "aac"
-                                          : audioTracks[state.audioIndex ?? 0]
-                                              ?.Codec,
-                                      )
-                                    }
-                                  >
-                                    {mode === "direct"
-                                      ? "Direct play"
-                                      : mode === "remux"
-                                        ? "Remux · original quality"
-                                        : "Transcode · H.264"}
-                                    <Menu.ItemIndicator>
-                                      <Check size={16} />
-                                    </Menu.ItemIndicator>
-                                  </Menu.RadioItem>
-                                ),
-                              )}
-                            </Menu.RadioGroup>
-                            {state.seamless === "fallback" && (
-                              <p className="sheet-note" role="note">
-                                Seamless audio was unavailable, so the video was
-                                reloaded at the same position.
-                              </p>
-                            )}
-                          </>
-                        )}
-                      </>
-                    )}
-                  </Menu.Content>
-                </Menu.Portal>
-              </Menu.Root>
-              {expanded && pipAvailable && (
-                <button
-                  className="icon-button pip-button"
-                  aria-label="Picture in picture"
-                  onClick={() => {
-                    const v = video.current;
-                    if (v)
-                      void (
-                        document.pictureInPictureElement
-                          ? document.exitPictureInPicture()
-                          : v.requestPictureInPicture()
-                      ).catch(() =>
-                        patch({
-                          error:
-                            "Picture in picture is unavailable for this video.",
-                        }),
-                      );
+              {bubbleAt !== null && duration > 0 && (
+                <div
+                  className={`scrub-bubble ${seekFrame ? "has-frame" : ""}`}
+                  style={{
+                    left: `min(max(${(bubbleAt / duration) * 100}%, ${seekFrame ? 110 : 60}px), calc(100% - ${seekFrame ? 110 : 60}px))`,
                   }}
                 >
-                  <PictureInPicture2 size={22} />
-                </button>
+                  {seekFrame && <img src={seekFrame} alt="" />}
+                  <span>{formatTime(bubbleAt)}</span>
+                  {chapterAt(bubbleAt) && <small>{chapterAt(bubbleAt)}</small>}
+                </div>
               )}
-              <button
-                className="icon-button expand-button"
-                aria-label={
-                  expanded
-                    ? fullscreen
-                      ? "Exit fullscreen"
-                      : "Enter fullscreen"
-                    : "Expand player"
-                }
-                onClick={() =>
-                  expanded ? void fullscreenToggle() : patch({ expanded: true })
-                }
-              >
-                {expanded ? <Maximize size={22} /> : <ArrowUpRight size={22} />}
-              </button>
-              <button
-                className="icon-button close-player"
-                aria-label="Close player"
-                onClick={() => void close()}
-              >
-                <X size={22} />
-              </button>
+            </div>
+            <div className="control-row">
+              <div className="control-start">
+                <div className="transport">
+                  <button
+                    className="icon-button skip"
+                    onClick={() => {
+                      engine.current?.seek(position - 10);
+                      reveal();
+                    }}
+                    aria-label="Back 10 seconds"
+                  >
+                    <Skip direction="back" />
+                  </button>
+                  <button
+                    className="play-toggle"
+                    onClick={() => {
+                      togglePlay();
+                      reveal();
+                    }}
+                    aria-label={playing ? "Pause" : "Play"}
+                  >
+                    {playing ? (
+                      <Pause size={28} fill="currentColor" />
+                    ) : (
+                      <Play size={28} fill="currentColor" />
+                    )}
+                  </button>
+                  <button
+                    className="icon-button skip"
+                    onClick={() => {
+                      engine.current?.seek(position + 10);
+                      reveal();
+                    }}
+                    aria-label="Forward 10 seconds"
+                  >
+                    <Skip direction="forward" />
+                  </button>
+                </div>
+                <div className="volume-control">
+                  <button
+                    className="icon-button"
+                    onClick={() => patch({ muted: !muted })}
+                    aria-label={muted ? "Unmute" : "Mute"}
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX size={21} />
+                    ) : (
+                      <Volume2 size={21} />
+                    )}
+                  </button>
+                  <Slider.Root
+                    className="slider volume-slider"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={[muted ? 0 : volume]}
+                    onValueChange={([value]) =>
+                      patch({ volume: value, muted: false })
+                    }
+                  >
+                    <Slider.Track className="slider-track">
+                      <Slider.Range className="slider-range" />
+                    </Slider.Track>
+                    <Slider.Thumb
+                      className="slider-thumb"
+                      aria-label="Volume"
+                      aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)} percent`}
+                    />
+                  </Slider.Root>
+                </div>
+                <span className="time">
+                  {formatTime(shown)} / {formatTime(duration)}
+                  {expanded && duration > 0 && (
+                    <small className="ends-at">
+                      Ends at{" "}
+                      {new Date(
+                        Date.now() + ((duration - shown) / state.rate) * 1000,
+                      ).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </small>
+                  )}
+                </span>
+              </div>
+              <div className="player-actions">
+                {nextEpisode && (
+                  <button
+                    className="icon-button next-button"
+                    aria-label="Next episode"
+                    onClick={playNext}
+                  >
+                    <SkipForward size={22} />
+                  </button>
+                )}
+                {expanded && <DevicesButton />}
+                {expanded && item.kind === "episode" && (
+                  <EpisodePicker
+                    item={item}
+                    container={surface.current}
+                    onOpenChange={(v) => {
+                      setPickerOpen(v);
+                      reveal();
+                    }}
+                    onPick={playEpisode}
+                  />
+                )}
+                <PlayerMenu
+                  onFacts={() => setFacts((f) => !f)}
+                  onSearch={() => setSearching(true)}
+                  item={item}
+                  source={source}
+                  open={settingsOpen}
+                  onOpenChange={(v) => {
+                    setMenuOpen(v);
+                    reveal();
+                  }}
+                  container={expanded ? surface.current : null}
+                  currentAudio={currentAudio}
+                  audioStatus={audioStatus}
+                  subtitleStatus={subtitleStatus}
+                  onAudio={changeAudio}
+                  onSubtitle={changeSubtitle}
+                  onSubtitleFile={() => picker.current?.click()}
+                  onNight={toggleNight}
+                  onMode={settings}
+                  onQuality={changeQuality}
+                />
+                {expanded && pipAvailable && (
+                  <button
+                    className="icon-button pip-button"
+                    aria-label="Picture in picture"
+                    onClick={() => {
+                      const v = video.current;
+                      if (v)
+                        void (
+                          document.pictureInPictureElement
+                            ? document.exitPictureInPicture()
+                            : v.requestPictureInPicture()
+                        ).catch(() =>
+                          patch({
+                            error:
+                              "Picture in picture is unavailable for this video.",
+                          }),
+                        );
+                    }}
+                  >
+                    <PictureInPicture2 size={22} />
+                  </button>
+                )}
+                <button
+                  className="icon-button expand-button"
+                  aria-label={
+                    expanded
+                      ? fullscreen
+                        ? "Exit fullscreen"
+                        : "Enter fullscreen"
+                      : "Expand player"
+                  }
+                  onClick={() =>
+                    expanded
+                      ? void fullscreenToggle()
+                      : patch({ expanded: true })
+                  }
+                >
+                  {expanded ? (
+                    <Maximize size={22} />
+                  ) : (
+                    <ArrowUpRight size={22} />
+                  )}
+                </button>
+                <button
+                  className="icon-button close-player"
+                  aria-label="Close player"
+                  onClick={() => void close()}
+                >
+                  <X size={22} />
+                </button>
+              </div>
             </div>
           </div>
           {error && (
@@ -1054,7 +1573,7 @@ export function Player() {
                 aria-label="Dismiss playback message"
                 onClick={() => patch({ error: "" })}
               >
-                <X size={17} />
+                <X size={19} />
               </button>
             </div>
           )}

@@ -19,12 +19,15 @@ export function OpticalArtwork({
   title = "",
   className = "",
   eager = false,
+  standIn,
 }: {
   src?: string | null;
   info?: ArtworkInfo | null;
   title?: string;
   className?: string;
   eager?: boolean;
+  /** Shown dimmed while there is no picture of its own, such as the series behind an episode. */
+  standIn?: string | null;
 }) {
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -86,6 +89,8 @@ export function OpticalArtwork({
           }}
           onError={() => setFailed(true)}
         />
+      ) : standIn ? (
+        <img className="artwork-stand-in" src={standIn} alt="" loading="lazy" />
       ) : (
         <div className="artwork-fallback">
           <span className="artwork-preparing">No artwork</span>

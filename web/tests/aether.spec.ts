@@ -21,6 +21,7 @@ test.beforeEach(async ({ page }) => {
     .getByLabel("Password", { exact: true })
     .fill("ui-test-password-only");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "admin", exact: true }).click();
   await expect(
     page.getByRole("tab", { name: "Movies", exact: true }),
   ).toBeVisible();
@@ -623,7 +624,10 @@ test("artwork shows its hash and colour before the image and no page shifts layo
     uploadThroughput: (750 * 1024) / 8,
   });
   const settle = async () => {
-    await page.waitForLoadState("networkidle").catch(() => {});
+    // The link to other devices stays open, so silence is not guaranteed.
+    await page
+      .waitForLoadState("networkidle", { timeout: 5000 })
+      .catch(() => {});
     await page.waitForTimeout(1200);
     const value = await page.evaluate(() => (window as any).__cls);
     await page.evaluate(() => ((window as any).__cls = 0));
@@ -632,7 +636,7 @@ test("artwork shows its hash and colour before the image and no page shifts layo
   // Hold the series poster back so the placeholder state can be inspected.
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
-  await page.route("**/api/v1/shows/*/images/poster", async (route) => {
+  await page.route("**/api/v1/shows/*/images/poster*", async (route) => {
     await held;
     await route.continue().catch(() => {});
   });

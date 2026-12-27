@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, message } from "../api";
-import { idPath } from "../types";
+import { episodeCode, idPath } from "../types";
 import { useSession } from "../store";
 
 interface Rule {
@@ -112,55 +112,64 @@ export function AutopilotSettings() {
   return (
     <section className="autopilot-settings" aria-label="Autopilot">
       <h3>Autopilot{profile ? ` for ${profile.name}` : ""}</h3>
-      <div className="settings-fields settings-group">
-        <label>
-          Subtitles
-          <select
-            aria-label="Subtitle behaviour"
-            disabled={!rules}
-            value={mode}
-            onChange={(e) => save({ subtitle_mode: e.target.value })}
-          >
-            {modes.map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <span className="field-hint">
-            {modes.find(([id]) => id === mode)?.[2]}
+      <div className="settings-group">
+        <label className="settings-row">
+          <span className="settings-row-text">
+            <strong>Subtitles</strong>
+            <span className="field-hint">
+              {modes.find(([id]) => id === mode)?.[2]}
+            </span>
+          </span>
+          <span className="settings-row-control">
+            <select
+              aria-label="Subtitle behaviour"
+              disabled={!rules}
+              value={mode}
+              onChange={(e) => save({ subtitle_mode: e.target.value })}
+            >
+              {modes.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
           </span>
         </label>
-        <label>
-          Night mode by default
-          <input
-            type="checkbox"
-            disabled={!rules}
-            checked={Boolean(rules?.defaults.night_mode)}
-            onChange={(e) => save({ night_mode: e.target.checked })}
-          />
-          <span className="field-hint">
-            Lifts dialogue and evens out loud scenes. The picture is never
-            re-encoded for it.
+        <label className="settings-row">
+          <span className="settings-row-text">
+            <strong>Night mode by default</strong>
+            <span className="field-hint">
+              Lifts dialogue and evens out loud scenes. The picture is never
+              re-encoded for it.
+            </span>
+          </span>
+          <span className="settings-row-control">
+            <input
+              type="checkbox"
+              className="switch"
+              disabled={!rules}
+              checked={Boolean(rules?.defaults.night_mode)}
+              onChange={(e) => save({ night_mode: e.target.checked })}
+            />
           </span>
         </label>
       </div>
       <h3>Remembered choices</h3>
       {remembered.length ? (
-        <div className="settings-group remembered-list">
+        <div className="settings-group">
           {remembered.map((rule) => (
             <div
-              className="preference-row"
+              className="settings-row"
               key={`${rule.scope}:${rule.scope_key}`}
             >
-              <span>
+              <span className="settings-row-text">
                 <strong>
                   {rule.title ||
                     (rule.scope_key === "anime"
                       ? "Anime"
                       : `Genre ${rule.scope_key}`)}
                 </strong>
-                <small> {describe(rule)}</small>
+                <span className="field-hint">{describe(rule)}</span>
               </span>
               <button
                 className="text-button"
@@ -191,6 +200,13 @@ export function AutopilotSettings() {
 }
 
 interface Hints {
+  empty: {
+    id: string;
+    title: string;
+    series: string | null;
+    season: number | null;
+    episode: number | null;
+  }[];
   container: {
     counts: Record<string, number>;
     pending: number;
@@ -231,37 +247,71 @@ export function LibraryHints() {
   );
   return (
     <section className="library-hints" aria-label="Library hints">
-      <h3>Library hints</h3>
-      <div className="scan-status">
-        <strong>
-          {attention.length
-            ? `${attention.length} ${attention.length === 1 ? "file starts or seeks" : "files start or seek"} slower than necessary`
-            : "No container problems found"}
-        </strong>
-        <p>
-          {hints.container.counts.ok ?? 0} files checked fine ·{" "}
-          {hints.container.pending} waiting · {analysed} subtitle tracks
-          classified · {hints.artwork.ready ?? 0} artwork palettes
-        </p>
-      </div>
-      {attention.length > 0 && (
-        <details>
-          <summary>Affected titles</summary>
-          <ul className="hint-list">
-            {attention.map((item) => (
-              <li key={item.id}>
-                <strong>{item.title}</strong>
-                <span>{containerLabel[item.status] || item.status}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="field-hint">
-            Kodiac never rewrites your files. Remuxing these outside Kodiac (MP4
-            with faststart, Matroska with cues) makes them start and seek
-            faster.
-          </p>
-        </details>
+      {hints.empty?.length > 0 && (
+        <>
+          <h3>Cannot be played</h3>
+          <div className="settings-group">
+            <details className="settings-details empty-files">
+              <summary>
+                {hints.empty.length === 1
+                  ? "1 file is empty"
+                  : `${hints.empty.length} files are empty`}
+              </summary>
+              <p className="field-hint">
+                They have a name but 0 bytes, usually because copying broke off.
+                Copy them again and scan the library.
+              </p>
+              <ul className="hint-list">
+                {hints.empty.map((item) => (
+                  <li key={item.id}>
+                    <strong>{item.series || item.title}</strong>
+                    <span>
+                      {item.series
+                        ? `${episodeCode(item.season, item.episode)} · ${item.title}`
+                        : "Movie"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </div>
+        </>
       )}
+      <h3>Library hints</h3>
+      <div className="settings-group">
+        <div className="settings-row">
+          <span className="settings-row-text">
+            <strong>
+              {attention.length
+                ? `${attention.length} ${attention.length === 1 ? "file starts or seeks" : "files start or seek"} slower than necessary`
+                : "No container problems found"}
+            </strong>
+            <span className="field-hint">
+              {hints.container.counts.ok ?? 0} files checked fine ·{" "}
+              {hints.container.pending} waiting · {analysed} subtitle tracks
+              classified · {hints.artwork.ready ?? 0} artwork palettes
+            </span>
+          </span>
+        </div>
+        {attention.length > 0 && (
+          <details className="settings-details">
+            <summary>Affected titles</summary>
+            <ul className="hint-list">
+              {attention.map((item) => (
+                <li key={item.id}>
+                  <strong>{item.title}</strong>
+                  <span>{containerLabel[item.status] || item.status}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="field-hint">
+              Kodiac never rewrites your files. Remuxing these outside Kodiac
+              (MP4 with faststart, Matroska with cues) makes them start and seek
+              faster.
+            </p>
+          </details>
+        )}
+      </div>
     </section>
   );
 }

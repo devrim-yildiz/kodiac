@@ -58,6 +58,7 @@ export class AuxAudio {
   // moved ahead by this learned amount so the audio lands on the picture.
   private lead = 0.12;
   private calibrateAt = 0;
+  private from = 0;
   private disposed = false;
   private listeners: (() => void)[] = [];
   constructor(
@@ -65,6 +66,7 @@ export class AuxAudio {
     private itemId: string,
     readonly ordinal: number,
     readonly night: boolean,
+    start: number,
     private onActive: () => void,
     private onFail: (reason: string) => void,
   ) {
@@ -100,7 +102,7 @@ export class AuxAudio {
       if (this.stats.state === "starting")
         this.fail("The audio stream did not start in time.");
     }, START_TIMEOUT_MS);
-    this.load(video.currentTime);
+    this.load(start);
     this.timer = setInterval(() => this.follow(false), SYNC_INTERVAL_MS);
   }
   /** Apply the user's volume; the crossfade position scales both elements. */
@@ -161,7 +163,7 @@ export class AuxAudio {
     this.url = URL.createObjectURL(source);
     this.audio.src = this.url;
     this.stats.loads++;
-    const start = Math.max(0, from);
+    const start = (this.from = Math.max(0, from));
     source.addEventListener(
       "sourceopen",
       () => {
@@ -270,6 +272,8 @@ export class AuxAudio {
     if (!this.buffered(target)) {
       this.audio.pause();
       const ranges = this.audio.buffered;
+      // The stream for this very point is already on its way.
+      if (!ranges.length && Math.abs(target - this.from) < 1.5) return;
       const ahead =
         ranges.length &&
         ranges.start(0) > target &&

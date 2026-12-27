@@ -1,57 +1,50 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { ArrowLeft, ArrowRight, Play } from "lucide-react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { EllipsisVertical, Eye, Info, Play, X } from "lucide-react";
 import type { Title } from "../types";
-import { formatTime, idPath } from "../types";
-import { Empty, PlayIntentButton, SectionHeading, TitleCard } from "./shared";
+import { episodeCode, formatTime, idPath } from "../types";
+import { useTitles } from "../titles";
+import { Empty, PlayIntentButton, ScrollRow, TitleCard } from "./shared";
 import { OpticalArtwork } from "../aether/OpticalArtwork";
 
 export function ContinueWatching({
   items,
   onPlay,
+  onOpen,
 }: {
   items: Title[];
   onPlay: (item: Title) => void;
+  onOpen: (item: Title) => void;
 }) {
-  const shelf = useRef<HTMLDivElement>(null);
+  const mark = useTitles((s) => s.watched);
+  const change = (item: Title, watched: boolean) =>
+    void mark(item, watched).catch(() =>
+      window.dispatchEvent(
+        new CustomEvent("kodiac-notice", {
+          detail: "That change could not be saved. Try again.",
+        }),
+      ),
+    );
   if (!items.length) return null;
   return (
-    <section className="continue-section content-width">
-      <SectionHeading title="Continue watching">
-        <div className="shelf-arrows">
-          <button
-            className="icon-button"
-            aria-label="Previous continue watching titles"
-            onClick={() =>
-              shelf.current?.scrollBy({ left: -600, behavior: "auto" })
-            }
-          >
-            <ArrowLeft size={19} />
-          </button>
-          <button
-            className="icon-button"
-            aria-label="Next continue watching titles"
-            onClick={() =>
-              shelf.current?.scrollBy({ left: 600, behavior: "auto" })
-            }
-          >
-            <ArrowRight size={19} />
-          </button>
-        </div>
-      </SectionHeading>
-      <div className="continue-shelf" ref={shelf}>
-        {items.map((item) => {
-          const seconds = (item.position_ticks || 0) / 10_000_000;
-          const percent = item.runtime_seconds
-            ? Math.min(100, (seconds / item.runtime_seconds) * 100)
-            : 0;
-          return (
+    <ScrollRow
+      title="Continue watching"
+      className="continue-section"
+      trackClass="continue-shelf"
+    >
+      {items.map((item) => {
+        const seconds = (item.position_ticks || 0) / 10_000_000;
+        const percent = item.runtime_seconds
+          ? Math.min(100, (seconds / item.runtime_seconds) * 100)
+          : 0;
+        return (
+          <div className="resume-cell" key={item.id}>
             <PlayIntentButton
               item={item}
               className="resume-card"
-              key={item.id}
               onClick={() => onPlay(item)}
-              aria-label={`Resume ${item.title}`}
+              aria-label={`${item.next_up ? "Play next:" : "Resume"} ${item.title}`}
             >
               <div className="resume-image">
                 <OpticalArtwork
@@ -67,30 +60,83 @@ export function ContinueWatching({
                   <Play size={21} fill="currentColor" />
                 </span>
                 <span className="remaining">
-                  {item.runtime_seconds
-                    ? `${Math.max(1, Math.ceil((item.runtime_seconds - seconds) / 60))} min left`
-                    : formatTime(seconds)}
+                  {item.next_up
+                    ? "Next episode"
+                    : item.runtime_seconds
+                      ? `${Math.max(1, Math.ceil((item.runtime_seconds - seconds) / 60))} min left`
+                      : formatTime(seconds)}
                 </span>
-                <div
-                  className="watch-line"
-                  role="progressbar"
-                  aria-label={`Progress for ${item.title}`}
-                  aria-valuenow={Math.round(percent)}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <span style={{ width: `${percent}%` }} />
-                </div>
+                {!item.next_up && (
+                  <div
+                    className="watch-line"
+                    role="progressbar"
+                    aria-label={`Progress for ${item.title}`}
+                    aria-valuenow={Math.round(percent)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <span style={{ width: `${percent}%` }} />
+                  </div>
+                )}
               </div>
               <h3>{item.show_title || item.title}</h3>
-              <p>{item.show_title ? item.title : item.year}</p>
+              <p>
+                {item.show_title
+                  ? [
+                      episodeCode(
+                        item.season_number,
+                        item.episode_number,
+                        item.episode_label,
+                      ),
+                      item.title,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : item.year}
+              </p>
             </PlayIntentButton>
-          );
-        })}
-      </div>
-    </section>
+            <Menu.Root>
+              <Menu.Trigger asChild>
+                <button
+                  className="round-button resume-more"
+                  aria-label={`Options for ${item.title}`}
+                >
+                  <EllipsisVertical size={18} />
+                </button>
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Content className="menu glass" align="end" sideOffset={6}>
+                  <Menu.Item
+                    className="menu-item"
+                    onSelect={() => onOpen(item)}
+                  >
+                    <Info size={17} />{" "}
+                    {item.show_title ? "All episodes" : "Details"}
+                  </Menu.Item>
+                  <Menu.Item
+                    className="menu-item"
+                    onSelect={() => change(item, true)}
+                  >
+                    <Eye size={17} /> Mark as watched
+                  </Menu.Item>
+                  {!item.next_up && (
+                    <Menu.Item
+                      className="menu-item"
+                      onSelect={() => change(item, false)}
+                    >
+                      <X size={17} /> Remove from this row
+                    </Menu.Item>
+                  )}
+                </Menu.Content>
+              </Menu.Portal>
+            </Menu.Root>
+          </div>
+        );
+      })}
+    </ScrollRow>
   );
 }
+const GAP = 14;
 export function VirtualLibrary({
   items,
   onOpen,
@@ -108,11 +154,10 @@ export function VirtualLibrary({
         width: node.clientWidth,
         top: node.getBoundingClientRect().top + window.scrollY,
       });
+    // The parent is the library section, which holds the band and toolbar above the grid.
     const observer = new ResizeObserver(update);
     observer.observe(node);
     if (node.parentElement) observer.observe(node.parentElement);
-    const above = document.querySelector(".hero");
-    if (above) observer.observe(above);
     window.addEventListener("resize", update);
     update();
     return () => {
@@ -122,9 +167,9 @@ export function VirtualLibrary({
   }, [items.length]);
   const columns = Math.max(
     2,
-    Math.floor((layout.width + 22) / (layout.width < 600 ? 154 : 186)),
+    Math.floor((layout.width + GAP) / (layout.width < 600 ? 150 : 200)),
   );
-  const cardWidth = (layout.width - (columns - 1) * 22) / columns;
+  const cardWidth = (layout.width - (columns - 1) * GAP) / columns;
   const rowHeight = cardWidth * 1.5 + 88;
   const virtual = useWindowVirtualizer({
     count: Math.ceil(items.length / columns),
@@ -151,6 +196,7 @@ export function VirtualLibrary({
             height: rowHeight,
             transform: `translateY(${row.start - layout.top}px)`,
             gridTemplateColumns: `repeat(${columns},minmax(0,1fr))`,
+            gap: GAP,
           }}
         >
           {items

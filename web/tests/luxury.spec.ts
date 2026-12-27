@@ -6,6 +6,7 @@ test.beforeEach(async ({ page }) => {
     .getByLabel("Password", { exact: true })
     .fill("ui-test-password-only");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "admin", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Home", exact: true }),
   ).toBeVisible();
@@ -16,7 +17,9 @@ test("personal playback and server settings are organized by task", async ({
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await expect(
-    page.getByRole("heading", { name: "Top rated", exact: true }),
+    page.getByRole("heading", {
+      name: /^(Recommended for you|Because you watched)/,
+    }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Open settings", exact: true })

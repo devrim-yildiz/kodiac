@@ -1,8 +1,10 @@
 import { create } from "zustand";
 import type { Autopilot, User, Profile, Title, Source } from "./types";
 import { api } from "./api";
-import { idPath } from "./types";
+import { idPath, isPgs } from "./types";
 import { cached, playbackPaths } from "./aether/prefetch";
+import { canBuffer, canHear } from "./player/engine";
+import { auxSupported } from "./player/audioTrack";
 
 interface Session {
   user: User | null;
@@ -42,7 +44,11 @@ interface PlayerState {
   error: string;
   audioIndex: number | null;
   subtitleIndex: number | null;
+  /** A subtitle file from this device, as WebVTT. */
+  ownSubtitles: { name: string; text: string } | null;
   mode: StreamMode;
+  /** Chosen transcode height; null means the server limit (Auto). */
+  quality: number | null;
   /** Server-side track decision and classified tracks for the open item. */
   autopilot: Autopilot | null;
   /** Night mode as the viewer wants it. */
@@ -55,6 +61,12 @@ interface PlayerState {
   seamless: "idle" | "switching" | "active" | "fallback";
   /** The viewer chose subtitles by hand in this session. */
   subtitleManual: boolean;
+  /** Seconds the subtitles wait; negative shows them earlier. */
+  subtitleDelay: number;
+  /** Playback speed; it stays for the next episode. */
+  rate: number;
+  /** Pause at this time, or when the current title ends. */
+  sleep: number | "end" | null;
   nonce: number;
   start: number;
   patch: (
@@ -77,13 +89,18 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   error: "",
   audioIndex: null,
   subtitleIndex: null,
+  ownSubtitles: null,
   mode: "direct",
+  quality: null,
   autopilot: null,
   night: false,
   aux: null,
   engineNight: false,
   seamless: "idle",
   subtitleManual: false,
+  subtitleDelay: 0,
+  rate: 1,
+  sleep: null,
   nonce: 0,
   start: 0,
   patch: set,
@@ -100,14 +117,17 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       loading: true,
       error: "",
       mode: "direct",
+      quality: null,
       audioIndex: null,
       subtitleIndex: null,
+      ownSubtitles: null,
       autopilot: null,
       night: false,
       aux: null,
       engineNight: false,
       seamless: "idle",
       subtitleManual: false,
+      subtitleDelay: 0,
       nonce: get().nonce + 1,
     }),
   close: () =>
@@ -119,11 +139,14 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       loading: false,
       error: "",
       position: 0,
+      quality: null,
       autopilot: null,
       aux: null,
       night: false,
       engineNight: false,
       seamless: "idle",
+      rate: 1,
+      sleep: null,
     }),
 }));
 // High-frequency position changes never write to localStorage.
@@ -203,13 +226,27 @@ export async function playTitle(title: Title, resume?: number) {
     index != null &&
     source.MediaStreams.some(
       (s) =>
-        s.Type === "Subtitle" && s.Index === index && s.IsTextSubtitleStream,
+        s.Type === "Subtitle" &&
+        s.Index === index &&
+        (s.IsTextSubtitleStream || isPgs(s)),
     );
-  const audioIndex =
+  const chosen =
     decision?.audio_ordinal != null && !decision.audio_is_container_default
       ? decision.audio_ordinal
       : null;
   const night = Boolean(decision?.night_mode);
+  const ordinal = engineAudioOrdinal(source, chosen);
+  const codec = source.MediaStreams.filter((s) => s.Type === "Audio")[ordinal]
+    ?.Codec;
+  // Another language, or a cinema format this browser cannot decode, plays beside the
+  // untouched picture. Only the sound is converted then, never the whole film.
+  const beside =
+    auxSupported() &&
+    codec != null &&
+    (night ||
+      !canHear(codec) ||
+      (chosen != null && !canBuffer("remux", item, codec)));
+  const audioIndex = beside && !night ? null : chosen;
   usePlayer.getState().patch({
     autopilot,
     audioIndex,
@@ -217,9 +254,6 @@ export async function playTitle(title: Title, resume?: number) {
       ? decision!.subtitle_index
       : null,
     night,
-    // Night mode from the start plays the processed audio beside the direct video.
-    aux: night
-      ? { ordinal: engineAudioOrdinal(source, audioIndex), night: true }
-      : null,
+    aux: beside ? { ordinal, night } : null,
   });
 }

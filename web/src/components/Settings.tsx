@@ -1,21 +1,75 @@
-import { useEffect, useState } from "react";
+import { AccountSettings, Backups } from "./AccountSettings";
+import { useEffect, useState, type ReactNode } from "react";
 import {
+  Activity,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   Check,
   ChevronRight,
-  RefreshCw,
+  Cpu,
+  House,
+  Library,
+  LayoutGrid,
   LoaderCircle,
+  Palette,
+  Play,
   Plus,
+  RefreshCw,
+  Stethoscope,
+  Tag,
+  Users,
+  type LucideIcon,
+  KeyRound,
+  Trash2,
 } from "lucide-react";
 import { api, message } from "../api";
 import { AutopilotSettings, LibraryHints } from "../aether/AutopilotSettings";
 import { useSession } from "../store";
 import type { Preferences, User } from "../types";
+import { UnknownTitles } from "./FixMatch";
+import { TranscodingSettings } from "./TranscodingSettings";
+import { LookSettings, WatchingSettings } from "./DeviceSettings";
 
+/** "1798348202 · WARN · message=… status=500" as time, colour and plain words. */
+function EventLog({ lines }: { lines?: string[] }) {
+  if (!lines?.length)
+    return (
+      <p className="settings-empty">
+        {lines ? "Nothing went wrong lately." : "Loading events…"}
+      </p>
+    );
+  return (
+    <ol className="server-logs" tabIndex={0} aria-label="Recent server events">
+      {[...lines].reverse().map((line, n) => {
+        const [time, level = "", ...rest] = line.split(" · ");
+        const text = (rest.join(" · ") || level)
+          .replace(/^message=/, "")
+          .replace(/ request_id=\w+/, "")
+          .replace(/ elapsed_ms=(\d+)/, ", $1 ms")
+          .replace(/ (worker|status|error_kind|error_code)=/g, ", $1 ")
+          .replaceAll("error_", "")
+          .replaceAll('"', "");
+        return (
+          <li key={n} data-level={level}>
+            <time>
+              {new Date(Number(time) * 1000).toLocaleString([], {
+                day: "numeric",
+                month: "short",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </time>
+            <span>{text}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
 type Config = {
   values: Record<string, string>;
+  encoders?: string[];
   tmdb_configured: boolean;
   metadata_path: string;
   library_paths: string[];
@@ -31,8 +85,40 @@ type Stats = {
   media_count: number;
   metadata_pending: number;
   scan: { running: boolean; indexed: number; phase: string; failed?: number };
-  active_streams: { title: string; profile: string }[];
+  active_streams: {
+    title: string;
+    profile: string;
+    item_id: string;
+    series: string | null;
+    position_ticks: number;
+    runtime_seconds: number | null;
+    is_paused: boolean;
+  }[];
   logs: string[];
+};
+// Only these keys are accepted by POST /api/v1/settings.
+const serverKeys = [
+  "hw_accel",
+  "transcode_preset",
+  "transcode_max_height",
+  "transcode_bitrate",
+  "transcode_audio_bitrate",
+  "thumbnail_fallback",
+  "tone_mapping",
+  "preview_clips",
+];
+const icons: Record<string, LucideIcon> = {
+  "": LayoutGrid,
+  home: House,
+  look: Palette,
+  playback: Play,
+  server: Activity,
+  library: Library,
+  metadata: Tag,
+  encoding: Cpu,
+  users: Users,
+  account: KeyRound,
+  system: Stethoscope,
 };
 const bytes = (n?: number | null) =>
   n == null
@@ -42,6 +128,8 @@ const bytes = (n?: number | null) =>
       : `${(n / 1048576).toFixed(1)} MB`;
 export const homeLabels: Record<string, string> = {
   continue: "Continue watching",
+  mylist: "My List",
+  topten: "Top 10 at home",
   collections: "Collections",
   recommended: "Recommended for you",
   top: "Top rated",
@@ -56,6 +144,26 @@ const languages = [
   ["jpn", "Japanese"],
   ["ita", "Italian"],
 ];
+
+function Row({
+  title,
+  help,
+  children,
+}: {
+  title: string;
+  help?: string;
+  children: ReactNode;
+}) {
+  return (
+    <label className="settings-row">
+      <span className="settings-row-text">
+        <strong>{title}</strong>
+        {help && <span className="field-hint">{help}</span>}
+      </span>
+      <span className="settings-row-control">{children}</span>
+    </label>
+  );
+}
 
 export function Settings({
   onClose,
@@ -179,7 +287,11 @@ export function Settings({
           await api<Config>("/api/v1/settings", {
             method: "POST",
             body: JSON.stringify({
-              ...c.values,
+              ...Object.fromEntries(
+                serverKeys
+                  .filter((k) => k in c.values)
+                  .map((k) => [k, c.values[k]]),
+              ),
               ...(key ? { tmdb_api_key: key } : {}),
             }),
           }),
@@ -228,7 +340,9 @@ export function Settings({
       "Personal",
       [
         ["home", "Home screen"],
+        ["look", "Appearance"],
         ["playback", "Playback"],
+        ["account", "Account"],
       ],
     ],
     ...(user.is_admin
@@ -251,7 +365,9 @@ export function Settings({
     "": "Overview",
     server: "Server overview",
     home: "Home screen",
+    look: "Appearance",
     playback: "Playback",
+    account: "Account",
     library: "Libraries",
     metadata: "Metadata",
     encoding: "Transcoding",
@@ -262,6 +378,8 @@ export function Settings({
     playback: p
       ? `${languages.find(([id]) => id === p.audio_language_preference)?.[1] || p.audio_language_preference} audio`
       : "Audio and subtitles",
+    look: "Colour and motion",
+    account: "Password and signed-in devices",
     home: p ? `${p.home_sections.length} enabled rows` : "Rows and order",
     server: stats
       ? `${stats.active_streams.length} active streams`
@@ -301,25 +419,30 @@ export function Settings({
         <h1>Settings</h1>
       </header>
       <div className="settings-layout">
-        <nav className="settings-tabs" aria-label="Settings sections">
+        <nav className="settings-nav" aria-label="Settings sections">
           <button
             aria-current={!tab ? "page" : undefined}
             onClick={() => go("")}
           >
+            <LayoutGrid size={18} />
             Overview
           </button>
           {sections.map(([group, tabs]) => (
             <div key={group}>
               <h2>{group}</h2>
-              {tabs.map(([id, label]) => (
-                <button
-                  key={id}
-                  aria-current={tab === id ? "page" : undefined}
-                  onClick={() => go(id)}
-                >
-                  {label}
-                </button>
-              ))}
+              {tabs.map(([id, label]) => {
+                const Icon = icons[id];
+                return (
+                  <button
+                    key={id}
+                    aria-current={tab === id ? "page" : undefined}
+                    onClick={() => go(id)}
+                  >
+                    <Icon size={18} />
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           ))}
         </nav>
@@ -339,7 +462,7 @@ export function Settings({
           {!tab && (
             <div className="settings-overview">
               <div className="settings-account">
-                <span className="avatar">
+                <span className="profile-tile tone-0">
                   {user.username.slice(0, 1).toUpperCase()}
                 </span>
                 <div>
@@ -357,20 +480,24 @@ export function Settings({
                     {group === "Server" ? "Server administration" : "Personal"}
                   </h2>
                   <div className="settings-group">
-                    {tabs.map(([id, label]) => (
-                      <button
-                        className="settings-destination"
-                        aria-label={`Open ${label.toLowerCase()}`}
-                        key={id}
-                        onClick={() => go(id)}
-                      >
-                        <span>{label}</span>
-                        <span className="destination-description">
-                          {descriptions[id]}
-                        </span>
-                        <ChevronRight size={17} />
-                      </button>
-                    ))}
+                    {tabs.map(([id, label]) => {
+                      const Icon = icons[id];
+                      return (
+                        <button
+                          className="settings-destination"
+                          aria-label={`Open ${label.toLowerCase()}`}
+                          key={id}
+                          onClick={() => go(id)}
+                        >
+                          <Icon size={20} />
+                          <span className="settings-destination-text">
+                            <strong>{label}</strong>
+                            <small>{descriptions[id]}</small>
+                          </span>
+                          <ChevronRight size={18} />
+                        </button>
+                      );
+                    })}
                   </div>
                 </section>
               ))}
@@ -378,6 +505,9 @@ export function Settings({
           )}
           {tab === "server" && (
             <>
+              <p className="settings-lede">
+                Live numbers from this server, refreshed every 10 seconds.
+              </p>
               <div className="server-refresh">
                 <span>
                   {updatedAt
@@ -393,34 +523,38 @@ export function Settings({
                 </button>
               </div>
               <dl className="server-facts settings-group">
-                {[
-                  [
-                    "Uptime",
-                    stats
+                <div>
+                  <dt>Titles</dt>
+                  <dd>{stats?.media_count?.toLocaleString() ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Active streams</dt>
+                  <dd>{stats?.active_streams.length ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Database</dt>
+                  <dd>{stats ? bytes(stats.db_bytes) : "—"}</dd>
+                  <small>
+                    Artwork cache {stats ? bytes(stats.artwork_bytes) : "—"}
+                  </small>
+                </div>
+                <div>
+                  <dt>Uptime</dt>
+                  <dd>
+                    {stats
                       ? `${Math.floor(stats.uptime_seconds / 86400)}d ${Math.floor((stats.uptime_seconds % 86400) / 3600)}h ${Math.floor((stats.uptime_seconds % 3600) / 60)}m`
-                      : "—",
-                  ],
-                  ["Media files", stats?.media_count?.toLocaleString() ?? "—"],
-                  ["Active streams", stats?.active_streams.length ?? "—"],
-                  [
-                    "Metadata queue",
-                    stats?.metadata_pending?.toLocaleString() ?? "—",
-                  ],
-                  ["Database", stats ? bytes(stats.db_bytes) : "—"],
-                  ["Artwork cache", stats ? bytes(stats.artwork_bytes) : "—"],
-                ].map(([label, value]) => (
-                  <div key={label}>
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                  </div>
-                ))}
+                      : "—"}
+                  </dd>
+                </div>
               </dl>
               <h3>Background workers</h3>
               <div className="settings-group worker-list">
                 {stats?.workers?.length ? (
                   stats.workers.map((w) => (
-                    <div className="preference-row" key={w.name}>
-                      <span>{w.name}</span>
+                    <div className="settings-row" key={w.name}>
+                      <span className="settings-row-text">
+                        <strong>{w.name}</strong>
+                      </span>
                       <span
                         className={`worker-state ${workerState(w) === "Not responding" ? "is-warning" : ""}`}
                       >
@@ -439,8 +573,32 @@ export function Settings({
                 {stats?.active_streams.length ? (
                   stats.active_streams.map((stream, i) => (
                     <div className="stream-row" key={i}>
-                      <strong>{stream.title}</strong>
-                      <span>{stream.profile}</span>
+                      <img
+                        src={`/api/v1/items/${encodeURIComponent(stream.item_id)}/frame?t=${Math.floor(stream.position_ticks / 1e8) * 10}`}
+                        alt=""
+                        onError={(e) => {
+                          e.currentTarget.style.visibility = "hidden";
+                        }}
+                      />
+                      <div>
+                        <strong>{stream.title}</strong>
+                        <span>
+                          {[
+                            stream.series,
+                            stream.profile,
+                            stream.is_paused && "Paused",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                        {stream.runtime_seconds ? (
+                          <progress
+                            aria-label={`Progress of ${stream.title}`}
+                            max={stream.runtime_seconds}
+                            value={stream.position_ticks / 1e7}
+                          />
+                        ) : null}
+                      </div>
                     </div>
                   ))
                 ) : (
@@ -453,18 +611,22 @@ export function Settings({
           )}
           {tab === "home" && (
             <>
-              <p>Choose and reorder the rows shown on Home.</p>
+              <p className="settings-lede">
+                Choose and reorder the rows shown on Home.
+              </p>
               {!p ? (
-                <p>Loading preferences…</p>
+                <p className="settings-empty">Loading preferences…</p>
               ) : (
-                <div className="home-order settings-group">
+                <div className="settings-group">
                   {ordered.map((id) => {
                     const i = p.home_sections.indexOf(id);
                     return (
-                      <div className="preference-row" key={id}>
-                        <label className="check-label">
+                      <div className="settings-row" key={id}>
+                        <label className="settings-row-toggle">
+                          <span>{homeLabels[id]}</span>
                           <input
                             type="checkbox"
+                            className="switch"
                             disabled={busy}
                             checked={i >= 0}
                             onChange={(e) =>
@@ -475,7 +637,6 @@ export function Settings({
                               })
                             }
                           />
-                          {homeLabels[id]}
                         </label>
                         <div className="reorder-actions">
                           <button
@@ -504,239 +665,255 @@ export function Settings({
               )}
             </>
           )}
+          {tab === "look" && <LookSettings />}
           {tab === "playback" && (
-            <div className="settings-fields settings-group">
-              <p>Your defaults apply when you start a video.</p>
-              <label>
-                Preferred audio language
-                <select
-                  disabled={!p || busy}
-                  value={p?.audio_language_preference || "eng"}
-                  onChange={(e) =>
-                    updateP({ audio_language_preference: e.target.value })
-                  }
-                >
-                  {languages.map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <p className="field-hint">
-                Kodiac picks the audio track in this language when a title has
-                one.
+            <>
+              <p className="settings-lede">
+                Your defaults apply when you start a video.
               </p>
-            </div>
+              <div className="settings-group">
+                <Row
+                  title="Preferred audio language"
+                  help="Kodiac picks the audio track in this language when a title has one."
+                >
+                  <select
+                    disabled={!p || busy}
+                    value={p?.audio_language_preference || "eng"}
+                    onChange={(e) =>
+                      updateP({ audio_language_preference: e.target.value })
+                    }
+                  >
+                    {languages.map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+              </div>
+              <AutopilotSettings />
+              <WatchingSettings />
+            </>
           )}
-          {tab === "playback" && <AutopilotSettings />}
           {tab === "metadata" && (
-            <div className="settings-fields settings-group">
-              <p>
+            <>
+              <p className="settings-lede">
                 Connect TMDB for movie and series information, artwork and
                 collections.
               </p>
-              <label>
-                TMDB API key
-                <span className="field-hint">
-                  {c?.tmdb_configured
-                    ? "A key is saved. Enter a key to replace it."
-                    : "API key or read access token."}
-                </span>
-                <div className="input-action">
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={key}
-                    onChange={(e) => {
-                      setKey(e.target.value);
-                      setDirty(true);
-                    }}
-                    placeholder={c?.tmdb_configured ? "••••••••" : "Enter key"}
-                  />
-                  <button
-                    className="secondary-button"
-                    disabled={busy || !c}
-                    onClick={() =>
-                      void action(async () => {
-                        const r = await api<{ valid: boolean }>(
-                          "/api/v1/settings/verify",
-                          {
-                            method: "POST",
-                            body: JSON.stringify({ tmdb_api_key: key }),
-                          },
-                        );
-                        if (!r.valid)
-                          throw new Error(
-                            "Key could not be verified. Check the key and connection.",
-                          );
-                        setStatus("Key verified. Save to apply it.");
-                      })
-                    }
-                  >
-                    Verify key
-                  </button>
-                </div>
-              </label>
-              <label className="toggle-row">
-                <span>
-                  <strong>Generate missing artwork</strong>
-                  <span className="field-hint">
-                    Use a video frame when no poster or backdrop is available.
+              <div className="settings-group">
+                <label className="settings-row settings-row-stacked">
+                  <span className="settings-row-text">
+                    <strong>TMDB API key</strong>
+                    <span className="field-hint">
+                      {c?.tmdb_configured
+                        ? "A key is saved. Enter a key to replace it."
+                        : "API key or read access token."}
+                    </span>
                   </span>
-                </span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={c?.values.thumbnail_fallback !== "false"}
-                  disabled={!c || busy}
-                  onChange={(e) =>
-                    update("thumbnail_fallback", String(e.target.checked))
-                  }
-                />
-              </label>
-            </div>
-          )}
-          {tab === "encoding" && (
-            <div className="settings-fields settings-group">
-              <p>
-                Server encoding options. Original files play directly whenever
-                supported.
-              </p>
-              <label>
-                Hardware acceleration
-                <select
-                  disabled={!c || busy}
-                  value={c?.values.hw_accel || "auto"}
-                  onChange={(e) => update("hw_accel", e.target.value)}
+                  <span className="input-action">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={key}
+                      onChange={(e) => {
+                        setKey(e.target.value);
+                        setDirty(true);
+                      }}
+                      placeholder={
+                        c?.tmdb_configured ? "••••••••" : "Enter key"
+                      }
+                    />
+                    <button
+                      className="secondary-button"
+                      disabled={busy || !c}
+                      onClick={() =>
+                        void action(async () => {
+                          const r = await api<{ valid: boolean }>(
+                            "/api/v1/settings/verify",
+                            {
+                              method: "POST",
+                              body: JSON.stringify({ tmdb_api_key: key }),
+                            },
+                          );
+                          if (!r.valid)
+                            throw new Error(
+                              "Key could not be verified. Check the key and connection.",
+                            );
+                          setStatus("Key verified. Save to apply it.");
+                        })
+                      }
+                    >
+                      Verify key
+                    </button>
+                  </span>
+                </label>
+                <Row
+                  title="Generate missing artwork"
+                  help="Use a video frame when no poster or backdrop is available."
                 >
-                  {[
-                    "auto",
-                    "software",
-                    "vaapi",
-                    "nvenc",
-                    "qsv",
-                    "amf",
-                    "videotoolbox",
-                  ].map((v) => (
-                    <option key={v} value={v}>
-                      {v === "auto"
-                        ? "Automatic"
-                        : v === "software"
-                          ? "Software"
-                          : v.toUpperCase()}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Software encoding preset
-                <select
-                  disabled={!c || busy}
-                  value={c?.values.transcode_preset || "ultrafast"}
-                  onChange={(e) => update("transcode_preset", e.target.value)}
-                >
-                  {["ultrafast", "superfast", "veryfast", "fast", "medium"].map(
-                    (v) => (
-                      <option key={v}>{v}</option>
-                    ),
-                  )}
-                </select>
-                <span className="field-hint">
-                  Slower presets use more CPU and can reduce bandwidth.
-                </span>
-              </label>
-            </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="switch"
+                    checked={c?.values.thumbnail_fallback !== "false"}
+                    disabled={!c || busy}
+                    onChange={(e) =>
+                      update("thumbnail_fallback", String(e.target.checked))
+                    }
+                  />
+                </Row>
+              </div>
+              {c?.tmdb_configured && <UnknownTitles />}
+            </>
           )}
+          {tab === "encoding" &&
+            (c ? (
+              <TranscodingSettings
+                values={c.values}
+                encoders={c.encoders ?? []}
+                onChange={update}
+              />
+            ) : (
+              <p className="settings-empty">Loading encoder settings…</p>
+            ))}
           {tab === "library" && (
             <>
-              <p>
+              <p className="settings-lede">
                 Media folders are configured through the server's mounted
                 volumes.
               </p>
-              <div className="path-list settings-group">
+              <div className="settings-group path-list">
                 {c?.library_paths.map((path) => (
-                  <div key={path}>
-                    <strong>
-                      {path.split(/[\\/]/).filter(Boolean).at(-1)}
-                    </strong>
-                    <code>{path}</code>
+                  <div className="settings-row" key={path}>
+                    <span className="settings-row-text">
+                      <strong>
+                        {path.split(/[\\/]/).filter(Boolean).at(-1)}
+                      </strong>
+                      {/* Windows writes network folders in a long form nobody types. */}
+                      <code>
+                        {path
+                          .replace(/^\\\\\?\\UNC/, "\\")
+                          .replace(/^\\\\\?\\/, "")}
+                      </code>
+                    </span>
                   </div>
                 ))}
               </div>
-              <button
-                className="secondary-button"
-                disabled={busy || !stats || stats.scan.running}
-                onClick={() =>
-                  void action(async () => {
-                    await api("/api/v1/settings/rescan", { method: "POST" });
-                    setStatus(
-                      "Scan requested. Background workers will update the library.",
-                    );
-                  })
-                }
-              >
-                {stats?.scan.running ? "Scanning…" : "Scan libraries"}
-              </button>
-              <div className="scan-status">
-                <strong>{stats?.scan.phase || "Loading scan status…"}</strong>
-                <p>
-                  {stats?.scan.indexed ?? "—"} indexed ·{" "}
-                  {stats?.scan.failed ?? "—"} failed ·{" "}
-                  {stats?.metadata_pending ?? "—"} metadata jobs pending
-                </p>
+              <div className="settings-group">
+                <div className="settings-row">
+                  <span className="settings-row-text">
+                    <strong>
+                      {stats?.scan.phase || "Loading scan status…"}
+                    </strong>
+                    <span className="field-hint">
+                      {stats?.scan.indexed ?? "—"} indexed ·{" "}
+                      {stats?.scan.failed ?? "—"} failed ·{" "}
+                      {stats?.metadata_pending ?? "—"} metadata jobs pending
+                    </span>
+                  </span>
+                  <div className="settings-row-control">
+                    <button
+                      className="secondary-button"
+                      disabled={busy || !stats || stats.scan.running}
+                      onClick={() =>
+                        void action(async () => {
+                          await api("/api/v1/settings/rescan", {
+                            method: "POST",
+                          });
+                          setStatus(
+                            "Scan requested. Background workers will update the library.",
+                          );
+                        })
+                      }
+                    >
+                      {stats?.scan.running ? "Scanning…" : "Scan libraries"}
+                    </button>
+                  </div>
+                </div>
               </div>
               <LibraryHints />
-              <details>
+              <details className="settings-details">
                 <summary>Storage details</summary>
-                <p>Artwork path</p>
+                <p className="field-hint">Artwork path</p>
                 <code>{c?.metadata_path}</code>
               </details>
             </>
           )}
+          {tab === "account" && <AccountSettings />}
           {tab === "users" && (
             <>
-              <p>
+              <p className="settings-lede">
                 Each account has its own profiles, progress and preferences.
               </p>
-              <div className="user-list settings-group">
+              <div className="settings-group">
                 {users.map((account) => (
-                  <div className="preference-row" key={account.id}>
-                    <span>
+                  <div className="settings-row" key={account.id}>
+                    <span className="settings-row-text">
                       <strong>{account.username}</strong>
-                      {account.id === user.id && <small> You</small>}
+                      {account.id === user.id && <small>You</small>}
                     </span>
                     <label className="sr-only" htmlFor={`role-${account.id}`}>
                       Role for {account.username}
                     </label>
-                    <select
-                      id={`role-${account.id}`}
-                      disabled={busy || account.id === user.id}
-                      value={String(account.is_admin)}
-                      onChange={(e) => {
-                        const is_admin = e.target.value === "true";
-                        void action(async () => {
-                          await api(
-                            `/api/v1/users/${encodeURIComponent(account.id)}/role`,
-                            {
-                              method: "PUT",
-                              body: JSON.stringify({ is_admin }),
-                            },
-                          );
-                          setUsers((rows) =>
-                            rows.map((row) =>
-                              row.id === account.id
-                                ? { ...row, is_admin }
-                                : row,
-                            ),
-                          );
-                          setStatus("Role updated.");
-                        });
-                      }}
-                    >
-                      <option value="false">User</option>
-                      <option value="true">Administrator</option>
-                    </select>
+                    <div className="settings-row-control">
+                      <select
+                        id={`role-${account.id}`}
+                        disabled={busy || account.id === user.id}
+                        value={String(account.is_admin)}
+                        onChange={(e) => {
+                          const is_admin = e.target.value === "true";
+                          void action(async () => {
+                            await api(
+                              `/api/v1/users/${encodeURIComponent(account.id)}/role`,
+                              {
+                                method: "PUT",
+                                body: JSON.stringify({ is_admin }),
+                              },
+                            );
+                            setUsers((rows) =>
+                              rows.map((row) =>
+                                row.id === account.id
+                                  ? { ...row, is_admin }
+                                  : row,
+                              ),
+                            );
+                            setStatus("Role updated.");
+                          });
+                        }}
+                      >
+                        <option value="false">User</option>
+                        <option value="true">Administrator</option>
+                      </select>
+                      {account.id !== user.id && (
+                        <button
+                          className="icon-button"
+                          aria-label={`Delete ${account.username}`}
+                          title="Delete account"
+                          disabled={busy}
+                          onClick={() => {
+                            if (
+                              !window.confirm(
+                                `Delete ${account.username}? Their profiles and watch history are removed for good.`,
+                              )
+                            )
+                              return;
+                            void action(async () => {
+                              await api(
+                                `/api/v1/users/${encodeURIComponent(account.id)}`,
+                                { method: "DELETE" },
+                              );
+                              setUsers((rows) =>
+                                rows.filter((row) => row.id !== account.id),
+                              );
+                              setStatus(`${account.username} deleted.`);
+                            });
+                          }}
+                        >
+                          <Trash2 size={18} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -750,6 +927,7 @@ export function Settings({
                   <Plus size={17} /> Create account
                 </summary>
                 <form
+                  className="settings-group"
                   onSubmit={(e) => {
                     e.preventDefault();
                     const form = e.currentTarget;
@@ -769,49 +947,66 @@ export function Settings({
                     });
                   }}
                 >
-                  <label>
-                    Username
-                    <input
-                      name="username"
-                      autoComplete="off"
-                      maxLength={80}
-                      required
-                      disabled={busy}
-                    />
-                  </label>
-                  <label>
-                    Initial password
-                    <input
-                      aria-label="Initial password"
-                      name="password"
-                      type="password"
-                      autoComplete="new-password"
-                      minLength={12}
-                      maxLength={1024}
-                      required
-                      disabled={busy}
-                    />
-                    <span className="field-hint">
-                      At least 12 characters. Share it privately with the
-                      account owner.
+                  <label className="settings-row">
+                    <span className="settings-row-text">
+                      <strong>Username</strong>
+                    </span>
+                    <span className="settings-row-control">
+                      <input
+                        name="username"
+                        autoComplete="off"
+                        maxLength={80}
+                        required
+                        disabled={busy}
+                      />
                     </span>
                   </label>
-                  <label>
-                    Account role
-                    <select name="role" disabled={busy}>
-                      <option value="user">User</option>
-                      <option value="admin">Administrator</option>
-                    </select>
+                  <label className="settings-row">
+                    <span className="settings-row-text">
+                      <strong>Initial password</strong>
+                      <span className="field-hint">
+                        At least 12 characters. Share it privately with the
+                        account owner.
+                      </span>
+                    </span>
+                    <span className="settings-row-control">
+                      <input
+                        aria-label="Initial password"
+                        name="password"
+                        type="password"
+                        autoComplete="new-password"
+                        minLength={12}
+                        maxLength={1024}
+                        required
+                        disabled={busy}
+                      />
+                    </span>
                   </label>
-                  <button className="primary-button" disabled={busy}>
-                    <Plus size={17} /> Create account
-                  </button>
+                  <label className="settings-row">
+                    <span className="settings-row-text">
+                      <strong>Account role</strong>
+                    </span>
+                    <span className="settings-row-control">
+                      <select name="role" disabled={busy}>
+                        <option value="user">User</option>
+                        <option value="admin">Administrator</option>
+                      </select>
+                    </span>
+                  </label>
+                  <div className="settings-row settings-row-action">
+                    <button className="primary-button" disabled={busy}>
+                      <Plus size={17} /> Create account
+                    </button>
+                  </div>
                 </form>
               </details>
             </>
           )}
           {tab === "system" && (
             <>
+              <p className="settings-lede">
+                Version, encoder details and recent server events.
+              </p>
               <dl className="server-facts settings-group">
                 <div>
                   <dt>Version</dt>
@@ -821,22 +1016,22 @@ export function Settings({
                   <dt>Architecture</dt>
                   <dd>{stats?.architecture ?? "—"}</dd>
                 </div>
+                <div>
+                  <dt>FFmpeg</dt>
+                  <dd title={stats?.ffmpeg ?? undefined}>
+                    {/version ([\w.]+)/.exec(stats?.ffmpeg || "")?.[1] ?? "—"}
+                  </dd>
+                </div>
               </dl>
-              <details className="settings-diagnostics">
-                <summary>FFmpeg</summary>
-                <p>{stats?.ffmpeg || "Loading encoder information…"}</p>
-              </details>
+              <Backups />
               <h3>Recent server events</h3>
-              <pre className="server-logs">
-                {stats
-                  ? stats.logs.join("\n") || "No recent events."
-                  : "Loading events…"}
-              </pre>
+              <EventLog lines={stats?.logs} />
             </>
           )}
           {["home", "playback", "metadata", "encoding"].includes(tab) &&
             dirty && (
               <div className="settings-save">
+                <span>Unsaved changes</span>
                 <button
                   className="primary-button"
                   disabled={busy || !dirty || !p || (user.is_admin && !c)}
@@ -844,7 +1039,6 @@ export function Settings({
                 >
                   Save changes
                 </button>
-                <span>{dirty ? "Unsaved changes" : "All changes saved"}</span>
               </div>
             )}
           <div className="settings-feedback" aria-live="polite">
