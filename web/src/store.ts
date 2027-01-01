@@ -1,7 +1,10 @@
 import { create } from "zustand";
-import type { User, Profile, Title, Source } from "./types";
+import type { Autopilot, User, Profile, Title, Source } from "./types";
 import { api } from "./api";
-import { idPath } from "./types";
+import { idPath, isPgs } from "./types";
+import { cached, playbackPaths } from "./aether/prefetch";
+import { canBuffer, canHear } from "./player/engine";
+import { auxSupported } from "./player/audioTrack";
 
 interface Session {
   user: User | null;
@@ -41,7 +44,29 @@ interface PlayerState {
   error: string;
   audioIndex: number | null;
   subtitleIndex: number | null;
+  /** A subtitle file from this device, as WebVTT. */
+  ownSubtitles: { name: string; text: string } | null;
   mode: StreamMode;
+  /** Chosen transcode height; null means the server limit (Auto). */
+  quality: number | null;
+  /** Server-side track decision and classified tracks for the open item. */
+  autopilot: Autopilot | null;
+  /** Night mode as the viewer wants it. */
+  night: boolean;
+  /** Audio played by the second media element; null means the video's own audio. */
+  aux: { ordinal: number; night: boolean } | null;
+  /** Night mode delivered by the video stream itself (fallback path). */
+  engineNight: boolean;
+  /** How the last audio or sound change was delivered. */
+  seamless: "idle" | "switching" | "active" | "fallback";
+  /** The viewer chose subtitles by hand in this session. */
+  subtitleManual: boolean;
+  /** Seconds the subtitles wait; negative shows them earlier. */
+  subtitleDelay: number;
+  /** Playback speed; it stays for the next episode. */
+  rate: number;
+  /** Pause at this time, or when the current title ends. */
+  sleep: number | "end" | null;
   nonce: number;
   start: number;
   patch: (
@@ -64,7 +89,18 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   error: "",
   audioIndex: null,
   subtitleIndex: null,
+  ownSubtitles: null,
   mode: "direct",
+  quality: null,
+  autopilot: null,
+  night: false,
+  aux: null,
+  engineNight: false,
+  seamless: "idle",
+  subtitleManual: false,
+  subtitleDelay: 0,
+  rate: 1,
+  sleep: null,
   nonce: 0,
   start: 0,
   patch: set,
@@ -81,8 +117,17 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       loading: true,
       error: "",
       mode: "direct",
+      quality: null,
       audioIndex: null,
       subtitleIndex: null,
+      ownSubtitles: null,
+      autopilot: null,
+      night: false,
+      aux: null,
+      engineNight: false,
+      seamless: "idle",
+      subtitleManual: false,
+      subtitleDelay: 0,
       nonce: get().nonce + 1,
     }),
   close: () =>
@@ -94,6 +139,14 @@ export const usePlayer = create<PlayerState>((set, get) => ({
       loading: false,
       error: "",
       position: 0,
+      quality: null,
+      autopilot: null,
+      aux: null,
+      night: false,
+      engineNight: false,
+      seamless: "idle",
+      rate: 1,
+      sleep: null,
     }),
 }));
 // High-frequency position changes never write to localStorage.
@@ -110,20 +163,42 @@ let opening = 0;
 export function cancelOpening() {
   opening++;
 }
+/** The audio ordinal the video stream itself carries for the current engine settings. */
+export function engineAudioOrdinal(
+  source: Source | null,
+  audioIndex: number | null,
+) {
+  if (audioIndex != null) return audioIndex;
+  const tracks = source?.MediaStreams.filter((s) => s.Type === "Audio") || [];
+  return Math.max(
+    0,
+    tracks.findIndex(
+      (s) => s.Index === source?.DefaultAudioStreamIndex || s.IsDefault,
+    ),
+  );
+}
 export async function playTitle(title: Title, resume?: number) {
   const generation = ++opening;
   const profileId = useSession.getState().profileId;
-  const [item, info, progress, defaults] = await Promise.all([
-    api<Title>(`/api/v1/items/${idPath(title.id)}`),
-    api<{ MediaSources: Source[] }>(`/Items/${idPath(title.id)}/PlaybackInfo`),
+  const paths = playbackPaths(title.id, profileId);
+  // Responses requested speculatively on hover are reused here; the prewarm
+  // response already carries the Autopilot decision.
+  const [item, info, progress, autopilot] = await Promise.all([
+    cached<Title>(paths.item),
+    cached<{ MediaSources: Source[] }>(paths.info),
     resume == null
       ? api<{ items: { media_item_id: string; position_ticks: number }[] }>(
           `/api/v1/playback?profile_id=${idPath(profileId)}&limit=200`,
         )
       : Promise.resolve(null),
-    api<{ audio_language_preference: string; subtitle_mode: string }>(
-      "/api/v1/playback-defaults",
-    ).catch(() => ({ audio_language_preference: "eng", subtitle_mode: "off" })),
+    cached<{ autopilot: Autopilot }>(paths.prewarm, "POST")
+      .then((warm) => warm.autopilot)
+      .catch(() =>
+        api<Autopilot>(
+          `/api/v1/items/${idPath(title.id)}/autopilot?profile_id=${idPath(profileId)}`,
+        ),
+      )
+      .catch(() => null),
   ]);
   if (generation !== opening || profileId !== useSession.getState().profileId)
     return;
@@ -145,31 +220,40 @@ export async function playTitle(title: Title, resume?: number) {
       profileId,
       start,
     );
-  const tracks = source.MediaStreams.filter((s) => s.Type === "Audio");
-  const preferred = tracks.findIndex(
-    (s) =>
-      s.Language === defaults.audio_language_preference ||
-      (defaults.audio_language_preference === "deu" && s.Language === "ger"),
-  );
-  const sub = source.MediaStreams.find(
-    (s) =>
-      s.Type === "Subtitle" &&
-      s.IsTextSubtitleStream &&
-      (defaults.subtitle_mode === "always" ||
-        (defaults.subtitle_mode === "forced" && s.IsForced)),
-  );
+  // The server decides tracks from the profile's rules and the classified subtitle roles.
+  const decision = autopilot?.decision;
+  const selectable = (index: number | null | undefined) =>
+    index != null &&
+    source.MediaStreams.some(
+      (s) =>
+        s.Type === "Subtitle" &&
+        s.Index === index &&
+        (s.IsTextSubtitleStream || isPgs(s)),
+    );
+  const chosen =
+    decision?.audio_ordinal != null && !decision.audio_is_container_default
+      ? decision.audio_ordinal
+      : null;
+  const night = Boolean(decision?.night_mode);
+  const ordinal = engineAudioOrdinal(source, chosen);
+  const codec = source.MediaStreams.filter((s) => s.Type === "Audio")[ordinal]
+    ?.Codec;
+  // Another language, or a cinema format this browser cannot decode, plays beside the
+  // untouched picture. Only the sound is converted then, never the whole film.
+  const beside =
+    auxSupported() &&
+    codec != null &&
+    (night ||
+      !canHear(codec) ||
+      (chosen != null && !canBuffer("remux", item, codec)));
+  const audioIndex = beside && !night ? null : chosen;
   usePlayer.getState().patch({
-    audioIndex:
-      preferred >= 0 &&
-      preferred !==
-        Math.max(
-          0,
-          tracks.findIndex(
-            (s) => s.Index === source.DefaultAudioStreamIndex || s.IsDefault,
-          ),
-        )
-        ? preferred
-        : null,
-    subtitleIndex: sub?.Index ?? null,
+    autopilot,
+    audioIndex,
+    subtitleIndex: selectable(decision?.subtitle_index)
+      ? decision!.subtitle_index
+      : null,
+    night,
+    aux: beside ? { ordinal, night } : null,
   });
 }

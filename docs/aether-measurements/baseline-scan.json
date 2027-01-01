@@ -1,0 +1,11 @@
+{
+  "files": 60,
+  "cold_scan_including_startup_seconds": 2.993,
+  "warm_rescan_seconds": [
+    0.128,
+    0.103,
+    0.096
+  ],
+  "warm_rescan_median_seconds": 0.103,
+  "indexed": 60
+}

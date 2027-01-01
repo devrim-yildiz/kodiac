@@ -28,7 +28,7 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
     let length = asset.data.len();
     Response::builder().header("content-type",mime_guess::from_path(path).first_or_octet_stream().as_ref())
         .header("cache-control",if path.starts_with("assets/") {"public, max-age=31536000, immutable"} else {"public, max-age=0, must-revalidate"})
-        .header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        .header("content-security-policy","default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         .header("content-length",length)
         .body(if method==Method::HEAD {Body::empty()} else {Body::from(asset.data.into_owned())}).unwrap()
 }

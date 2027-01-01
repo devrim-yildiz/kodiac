@@ -13,11 +13,11 @@ pub async fn run_once(s: &AppState) -> anyhow::Result<bool> {
         return Ok(false);
     }
     sqlx::query("INSERT OR IGNORE INTO frame_jobs(item_id) SELECT id FROM media_items WHERE available=1 AND (poster_path IS NULL OR backdrop_path IS NULL)").execute(&s.pool).await?;
-    let job:Option<(String,String,Option<f64>)>=sqlx::query_as("SELECT i.id,i.path,i.runtime_seconds FROM frame_jobs j JOIN media_items i ON i.id=j.item_id WHERE i.available=1 AND j.next_attempt_at<=unixepoch() AND (i.poster_path IS NULL OR i.backdrop_path IS NULL) ORDER BY j.attempts,i.added_at DESC,i.id LIMIT 1").fetch_optional(&s.pool).await?;
-    let Some((id, path, duration)) = job else {
+    let job:Option<(String,String,Option<f64>,bool)>=sqlx::query_as("SELECT i.id,i.path,i.runtime_seconds,i.kind='movie' FROM frame_jobs j JOIN media_items i ON i.id=j.item_id WHERE i.available=1 AND j.next_attempt_at<=unixepoch() AND (i.poster_path IS NULL OR i.backdrop_path IS NULL) ORDER BY j.attempts,i.added_at DESC,i.id LIMIT 1").fetch_optional(&s.pool).await?;
+    let Some((id, path, duration, movie)) = job else {
         return Ok(false);
     };
-    let result = extract(s, &id, &path, duration).await;
+    let result = extract(s, &id, &path, duration, movie).await;
     if let Err(error) = &result {
         crate::diagnostics::failure("artwork", error);
     }
@@ -46,6 +46,7 @@ async fn extract(
     id: &str,
     path: &str,
     duration: Option<f64>,
+    movie: bool,
 ) -> anyhow::Result<String> {
     let source = crate::streaming::safe_path(s, path).await?;
     let dir = s.config.metadata_path.join("extracted");
@@ -85,9 +86,14 @@ async fn extract(
             "-vframes",
             "1",
             "-vf",
-            "scale=1920:1080:force_original_aspect_ratio=decrease",
+            // Thousands of episodes share the disk, and their pictures are small on screen.
+            if movie {
+                "scale=1920:1080:force_original_aspect_ratio=decrease"
+            } else {
+                "scale=960:540:force_original_aspect_ratio=decrease"
+            },
             "-q:v",
-            "2",
+            if movie { "2" } else { "4" },
         ])
         .arg(&temp)
         .spawn()?;

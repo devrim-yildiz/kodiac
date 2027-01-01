@@ -19,6 +19,7 @@ test.beforeEach(async ({ page }) => {
     .getByLabel("Password", { exact: true })
     .fill("ui-test-password-only");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "admin", exact: true }).click();
   await page.getByRole("tab", { name: "Movies", exact: true }).click();
   await expect(page.getByTestId("virtual-grid")).toHaveAttribute(
     "data-total",
@@ -44,7 +45,8 @@ test("5,202 titles use bounded DOM, immediate search and genuine show hierarchy"
   await expect(cards.first()).toContainText("Library Film 5199");
   await page.getByLabel("Clear search").click();
   await page.getByRole("tab", { name: "Series", exact: true }).click();
-  await expect(cards).toHaveCount(2);
+  // Northstar, The Signal and the AETHER fixture series Sternenfahrt.
+  await expect(cards).toHaveCount(3);
   await expect(cards.first()).toContainText("2 seasons");
   await page
     .getByRole("button", { name: "Details for Northstar", exact: true })
@@ -63,7 +65,7 @@ test("5,202 titles use bounded DOM, immediate search and genuine show hierarchy"
     .getByRole("button", { name: "Back to library", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: /^Your series/ }),
+    page.getByRole("heading", { name: "Series", exact: true }),
   ).toBeVisible();
 });
 
@@ -94,8 +96,13 @@ test("movie detail sheet shows accurate genre, quality and stream metadata", asy
 });
 
 async function startFilm(page: Page) {
+  await page.getByLabel("Search your library").fill("Afterlight");
   await page
-    .getByRole("button", { name: "Resume Afterlight", exact: true })
+    .getByRole("button", { name: "Details for Afterlight", exact: true })
+    .click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /^(Play|Resume)$/, exact: true })
     .click();
   const video = page.locator("#persistent-video");
   await expect
@@ -181,19 +188,26 @@ test("audio switching uses ordinal mapping and subtitles survive docking", async
   const video = await startFilm(page);
   const requests: string[] = [];
   page.on("request", (request) => {
-    if (request.url().includes("/stream?")) requests.push(request.url());
+    if (/\/(stream|audio)\?/.test(request.url())) requests.push(request.url());
   });
+  const src = await video.getAttribute("src");
   await page
     .getByRole("button", { name: "Playback settings", exact: true })
     .click();
+  await page.getByRole("menuitem", { name: /^Audio:/ }).click();
   await page.getByRole("menuitemradio", { name: /Deutsch/ }).click();
+  // Since AETHER the second track arrives as an audio-only stream selected by
+  // ordinal; the video source is not reloaded for it.
   await expect
     .poll(() =>
       requests.some(
-        (url) => url.includes("audio_index=1") && url.includes("mode=remux"),
+        (url) => url.includes("/audio?") && url.includes("audio_index=1"),
       ),
     )
     .toBe(true);
+  await expect(video).toHaveAttribute("data-seamless", "active");
+  expect(await video.getAttribute("src")).toBe(src);
+  expect(requests.some((url) => url.includes("mode=remux"))).toBe(false);
   await expect
     .poll(() =>
       video.evaluate((v: HTMLVideoElement) => !v.paused && v.readyState >= 3),
@@ -202,6 +216,7 @@ test("audio switching uses ordinal mapping and subtitles survive docking", async
   await page
     .getByRole("button", { name: "Playback settings", exact: true })
     .click();
+  await page.getByRole("menuitem", { name: /^Subtitles:/ }).click();
   await page
     .getByRole("menuitemradio", { name: "English", exact: true })
     .click();
@@ -291,18 +306,18 @@ test("mobile catalog, dialog and mini player stay inside the viewport", async ({
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(390);
   await expect(
-    mini.getByRole("slider", { name: "Playback position", exact: true }),
+    mini.getByRole("button", { name: "Expand player", exact: true }),
   ).toBeVisible();
   await expect(
-    mini.getByRole("slider", { name: "Volume", exact: true }),
-  ).toBeVisible();
+    mini.getByRole("button", { name: "Play", exact: true }),
+  ).not.toBeVisible();
   await page.screenshot({
     path: "../validation/spa/mini-mobile.png",
     fullPage: false,
   });
 });
 
-test("desktop hero and scroll budget remain bounded for the full catalog", async ({
+test("desktop library and scroll budget remain bounded for the full catalog", async ({
   page,
 }) => {
   await page.screenshot({
@@ -418,16 +433,27 @@ test("format failures recover through remux and conversion without losing positi
 test("preferred audio uses a selectable stream instead of silently playing default audio", async ({
   page,
 }) => {
-  await page.route("**/api/v1/playback-defaults", (route) =>
-    route.fulfill({
-      json: { audio_language_preference: "deu", subtitle_mode: "off" },
-    }),
-  );
-  const remux = page.waitForRequest(
-    (r) => r.url().includes("mode=remux") && r.url().includes("audio_index=1"),
-  );
-  await startFilm(page);
-  await remux;
+  // The preference is resolved on the server now: a global rule for the profile.
+  const profile = (await (await page.request.get("/api/v1/profiles")).json())
+    .items[0].id as string;
+  const rules = `/api/v1/profiles/${profile}/playback-rules`;
+  expect(
+    (
+      await page.request.put(rules, {
+        data: { scope: "global", audio_language: "deu" },
+      })
+    ).ok(),
+  ).toBe(true);
+  try {
+    const remux = page.waitForRequest(
+      (r) =>
+        r.url().includes("mode=remux") && r.url().includes("audio_index=1"),
+    );
+    await startFilm(page);
+    await remux;
+  } finally {
+    await page.request.delete(`${rules}?scope=global`);
+  }
 });
 
 test("an unsupported original response recovers through actual remux playback", async ({
@@ -444,4 +470,43 @@ test("an unsupported original response recovers through actual remux playback", 
   const remux = page.waitForRequest((r) => r.url().includes("mode=remux"));
   await startFilm(page);
   await remux;
+});
+
+test("Anime includes films and shows, search and episode navigation", async ({
+  page,
+}) => {
+  await page.getByRole("tab", { name: "Anime", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Anime", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".title-card")).toHaveCount(3);
+  await expect(
+    page.getByRole("button", {
+      name: "Details for A Quiet Orbit",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.getByLabel("Search your library").fill("Northstar");
+  await expect(page.locator(".title-card")).toHaveCount(1);
+  await page
+    .getByRole("button", { name: "Details for Northstar", exact: true })
+    .click();
+  await expect(page.locator(".episode-row")).toHaveCount(3);
+  await expect(page.locator(".episode-row").nth(1)).toContainText("S01E2-3");
+  await expect(page.locator(".episode-row").nth(2)).toContainText("S01E3.5");
+  await page
+    .getByRole("button", { name: "Back to library", exact: true })
+    .click();
+  await page.getByLabel("Clear search").click();
+  await page.screenshot({ path: "../validation/anime-desktop.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("tab", { name: "Anime", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({ path: "../validation/anime-mobile.png" });
 });

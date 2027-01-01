@@ -74,8 +74,14 @@ pub async fn run(state: AppState, role: Role) -> anyhow::Result<()> {
         let work = async {
             match role {
                 Role::Scanner => crate::scanner::scan(&state).await.map(|_| true),
-                Role::Artwork => crate::scanner::frames::run_once(&state).await,
-                Role::Metadata => crate::scanner::tmdb_worker::run_once(&state).await,
+                Role::Artwork => {
+                    // Fallback frames first, then AETHER analysis; neither starves the other.
+                    let frames = crate::scanner::frames::run_once(&state).await?;
+                    let analysis = crate::aether::worker::run_once(&state).await?;
+                    Ok(frames || analysis)
+                }
+                Role::Metadata => Ok(crate::scanner::tmdb_worker::run_once(&state).await?
+                    || crate::scanner::logos::run_once(&state).await?),
                 _ => unreachable!(),
             }
         };

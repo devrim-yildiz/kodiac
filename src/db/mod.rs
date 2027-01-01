@@ -16,7 +16,7 @@ use crate::{
 };
 use serde::Serialize;
 use sqlx::{
-    SqlitePool,
+    Connection, Executor, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::time::Duration;
@@ -43,6 +43,17 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),
     }
+    // SQLx does not lock SQLite migrations across separate processes.
+    let mut lock_path = config.db_path.as_os_str().to_os_string();
+    lock_path.push(".migration-lock");
+    let mut migration_lock = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(lock_path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(120)),
+    )
+    .await?;
+    migration_lock.execute("BEGIN IMMEDIATE").await?;
     let options = SqliteConnectOptions::new()
         .filename(&config.db_path)
         .create_if_missing(true)
@@ -59,11 +70,22 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         .connect_with(options)
         .await?;
     sqlx::migrate!().run(&pool).await?;
+    migration_lock.execute("COMMIT").await?;
+    crate::scanner::reclassify_anime(&pool).await?;
     sqlx::query("INSERT OR IGNORE INTO settings(key,value) VALUES ('server_id', ?)")
         .bind(uuid::Uuid::new_v4().simple().to_string())
         .execute(&pool)
         .await?;
+    refresh_statistics(&pool).await?;
     Ok(pool)
+}
+
+/// Give the query planner current table sizes: show queries run up to 25 times faster.
+pub async fn refresh_statistics(pool: &SqlitePool) -> sqlx::Result<()> {
+    sqlx::raw_sql("PRAGMA analysis_limit=1000; ANALYZE;")
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Available source-file record with metadata and ffprobe stream information.
@@ -92,6 +114,12 @@ pub struct MediaItem {
     pub season: Option<i64>,
     /// Episode number when known.
     pub episode: Option<i64>,
+    /// Whether this source belongs to the anime collection.
+    pub is_anime: bool,
+    /// Last episode in a combined source file.
+    pub episode_end: Option<i64>,
+    /// Original fractional or range label.
+    pub episode_label: Option<String>,
     /// Local poster filename, excluded from public serialization.
     #[serde(skip)]
     pub poster_path: Option<String>,

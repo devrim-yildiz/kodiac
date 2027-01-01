@@ -21,6 +21,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/shows/{id}/images/{kind}", get(show_image))
         .route("/api/v1/seasons/{id}/images/{kind}", get(season_image))
         .route("/api/v1/shows/{id}/seasons", get(seasons))
+        .route("/api/v1/shows/{id}/ratings", get(ratings))
         .route("/api/v1/seasons/{id}/episodes", get(episodes))
         .route("/api/v1/movies", get(movies))
         .route("/api/v1/movies/{id}", get(movie))
@@ -31,10 +32,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/continue-watching", get(continue_watching))
 }
-const MOVIE: &str = "json_object('rating',i.rating,'genres',json(m.genres_json),'id',m.id,'kind','movie','title',m.title,'overview',m.overview,'backdrop_url',CASE WHEN m.backdrop_path IS NOT NULL THEN '/api/v1/items/'||m.id||'/backdrop' END,'year',m.year,'tmdb_id',m.tmdb_id,'runtime_seconds',i.runtime_seconds,'poster_url',CASE WHEN m.poster_path IS NOT NULL THEN '/api/v1/items/'||m.id||'/poster' END)";
-const SHOW: &str = "json_object('genres',json(s.genres_json),'id',s.id,'title',s.title,'overview',s.overview,'poster_url',CASE WHEN s.poster_path IS NOT NULL THEN '/api/v1/shows/'||s.id||'/images/poster' END,'backdrop_url',CASE WHEN s.backdrop_path IS NOT NULL THEN '/api/v1/shows/'||s.id||'/images/backdrop' END,'year',s.year,'tmdb_id',s.tmdb_id,'season_count',(SELECT count(*) FROM seasons se WHERE se.show_id=s.id AND EXISTS(SELECT 1 FROM episodes e JOIN media_items i ON i.id=e.id WHERE e.season_id=se.id AND i.available=1)),'episode_count',(SELECT count(*) FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN media_items i ON i.id=e.id WHERE se.show_id=s.id AND i.available=1))";
+const MOVIE: &str = "json_object('streams',json(COALESCE(i.streams_json,'[]')),'is_anime',json(CASE WHEN i.is_anime=1 THEN 'true' ELSE 'false' END),'rating',i.rating,'genres',json(m.genres_json),'id',m.id,'kind','movie','title',m.title,'overview',m.overview,'backdrop_url',CASE WHEN m.backdrop_path IS NOT NULL THEN '/api/v1/items/'||m.id||'/backdrop' END,'year',m.year,'tmdb_id',m.tmdb_id,'runtime_seconds',i.runtime_seconds,'poster_url',CASE WHEN m.poster_path IS NOT NULL THEN '/api/v1/items/'||m.id||'/poster' END)";
+const SHOW: &str = "json_object('streams',json(COALESCE((SELECT min(qi.streams_json) FROM episodes qe JOIN seasons qs ON qs.id=qe.season_id JOIN media_items qi ON qi.id=qe.id WHERE qs.show_id=s.id AND qi.available=1),'[]')),'is_anime',json(CASE WHEN EXISTS(SELECT 1 FROM episodes ae JOIN seasons ase ON ase.id=ae.season_id JOIN media_items ai ON ai.id=ae.id WHERE ase.show_id=s.id AND ai.available=1 AND ai.is_anime=1) THEN 'true' ELSE 'false' END),'rating',(SELECT round(avg(ri.rating),1) FROM episodes re JOIN seasons rs ON rs.id=re.season_id JOIN media_items ri ON ri.id=re.id WHERE rs.show_id=s.id),'genres',json(s.genres_json),'id',s.id,'title',s.title,'overview',s.overview,'poster_url',CASE WHEN s.poster_path IS NOT NULL THEN '/api/v1/shows/'||s.id||'/images/poster' END,'backdrop_url',CASE WHEN s.backdrop_path IS NOT NULL THEN '/api/v1/shows/'||s.id||'/images/backdrop' END,'year',s.year,'tmdb_id',s.tmdb_id,'season_count',(SELECT count(*) FROM seasons se WHERE se.show_id=s.id AND EXISTS(SELECT 1 FROM episodes e JOIN media_items i ON i.id=e.id WHERE e.season_id=se.id AND i.available=1)),'episode_count',(SELECT count(*) FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN media_items i ON i.id=e.id WHERE se.show_id=s.id AND i.available=1))";
 async fn page(
-    pool: &SqlitePool,
+    state: &AppState,
     projection: &str,
     source: &str,
     predicate: &str,
@@ -42,6 +43,7 @@ async fn page(
     q: CatalogQuery,
     parent: &str,
 ) -> Result<Json<Value>> {
+    let pool = &state.pool;
     let search = q.search.unwrap_or_default();
     let args = (parent, search);
     let filter = format!("{source} WHERE {predicate}");
@@ -59,19 +61,27 @@ async fn page(
     .bind(q.offset.unwrap_or(0).max(0))
     .fetch_all(pool)
     .await?;
-    let items: Vec<Value> = rows
+    let mut items: Vec<Value> = rows
         .iter()
         .map(|s| serde_json::from_str(s))
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| AppError::Internal(e.into()))?;
+    items.iter_mut().for_each(name_quality);
+    crate::aether::artwork::attach(state, &mut items).await?;
     Ok(Json(json!({"items":items,"total":total})))
+}
+/// Replace the stream details of a projected title by the names of what is special about them.
+fn name_quality(item: &mut Value) {
+    if let Some(streams) = item.as_object_mut().and_then(|t| t.remove("streams")) {
+        item["quality"] = json!(super::curation::quality(&streams));
+    }
 }
 /// List available shows with bounded pagination and title filtering.
 pub async fn shows(
     State(state): State<AppState>,
     Query(q): Query<CatalogQuery>,
 ) -> Result<Json<Value>> {
-    page(&state.pool, SHOW, "FROM shows s", "?='' AND instr(lower(s.title),lower(?))>0 AND EXISTS(SELECT 1 FROM seasons se JOIN episodes e ON e.season_id=se.id JOIN media_items i ON i.id=e.id WHERE se.show_id=s.id AND i.available=1)", "s.title COLLATE NOCASE,s.id", q, "").await
+    page(&state, SHOW, "FROM shows s", "?='' AND instr(lower(s.title),lower(?))>0 AND EXISTS(SELECT 1 FROM seasons se JOIN episodes e ON e.season_id=se.id JOIN media_items i ON i.id=e.id WHERE se.show_id=s.id AND i.available=1)", "s.title COLLATE NOCASE,s.id", q, "").await
 }
 async fn seasons(
     State(state): State<AppState>,
@@ -85,7 +95,21 @@ async fn seasons(
     {
         return Err(AppError::NotFound);
     }
-    page(&state.pool,"json_object('id',se.id,'show_id',se.show_id,'season_number',CASE WHEN se.season_number=-1 THEN NULL ELSE se.season_number END,'poster_url',CASE WHEN se.poster_path IS NOT NULL THEN '/api/v1/seasons/'||se.id||'/images/poster' END,'title',se.title,'overview',se.overview,'episode_count',(SELECT count(*) FROM episodes e JOIN media_items i ON i.id=e.id WHERE e.season_id=se.id AND i.available=1))", "FROM seasons se", "se.show_id=? AND instr(lower(se.title),lower(?))>0 AND EXISTS(SELECT 1 FROM episodes e JOIN media_items i ON i.id=e.id WHERE e.season_id=se.id AND i.available=1)","se.season_number,se.id",q,&id).await
+    page(&state,"json_object('id',se.id,'show_id',se.show_id,'season_number',CASE WHEN se.season_number=-1 THEN NULL ELSE se.season_number END,'poster_url',CASE WHEN se.poster_path IS NOT NULL THEN '/api/v1/seasons/'||se.id||'/images/poster' END,'title',se.title,'overview',se.overview,'episode_count',(SELECT count(*) FROM episodes e JOIN media_items i ON i.id=e.id WHERE e.season_id=se.id AND i.available=1))", "FROM seasons se", "se.show_id=? AND instr(lower(se.title),lower(?))>0 AND EXISTS(SELECT 1 FROM episodes e JOIN media_items i ON i.id=e.id WHERE e.season_id=se.id AND i.available=1)","se.season_number,se.id",q,&id).await
+}
+/// Rating of every episode that belongs to a numbered season.
+async fn ratings(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>> {
+    let rows: Vec<(String, i64, i64, String, f64)> = sqlx::query_as("SELECT e.id,se.season_number,e.episode_number,e.title,round(i.rating,1) FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN media_items i ON i.id=e.id WHERE se.show_id=? AND i.available=1 AND se.season_number>=0 AND e.episode_number IS NOT NULL AND i.rating>0 ORDER BY se.season_number=0,2,3 LIMIT 2000")
+        .bind(id)
+        .fetch_all(&state.pool)
+        .await?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, season, episode, title, rating)| {
+            json!({"id":id,"season":season,"episode":episode,"title":title,"rating":rating})
+        })
+        .collect();
+    Ok(Json(json!({"items":items})))
 }
 async fn episodes(
     State(state): State<AppState>,
@@ -99,14 +123,14 @@ async fn episodes(
     {
         return Err(AppError::NotFound);
     }
-    page(&state.pool,"json_object('id',e.id,'kind','episode','season_id',e.season_id,'episode_number',e.episode_number,'title',e.title,'overview',e.overview,'year',e.year,'runtime_seconds',i.runtime_seconds,'still_url',CASE WHEN e.still_path IS NOT NULL THEN '/api/v1/items/'||e.id||'/poster' END)", "FROM episodes e JOIN media_items i ON i.id=e.id", "e.season_id=? AND instr(lower(e.title),lower(?))>0 AND i.available=1", "e.episode_number,e.id", q, &id).await
+    page(&state,"json_object('id',e.id,'kind','episode','season_id',e.season_id,'matched_season',i.matched_season,'matched_episode',i.matched_episode,'episode_end',i.episode_end,'episode_label',i.episode_label,'episode_number',e.episode_number,'title',e.title,'overview',e.overview,'year',e.year,'runtime_seconds',i.runtime_seconds,'still_url',CASE WHEN e.still_path IS NOT NULL THEN '/api/v1/items/'||e.id||'/poster' END)", "FROM episodes e JOIN media_items i ON i.id=e.id", "e.season_id=? AND instr(lower(e.title),lower(?))>0 AND i.available=1", "CAST(COALESCE(i.episode_label,e.episode_number) AS REAL),e.id", q, &id).await
 }
 async fn movies(
     State(state): State<AppState>,
     Query(q): Query<CatalogQuery>,
 ) -> Result<Json<Value>> {
     page(
-        &state.pool,
+        &state,
         MOVIE,
         "FROM movies m JOIN media_items i ON i.id=m.id",
         "?='' AND instr(lower(m.title),lower(?))>0 AND i.available=1",
@@ -118,15 +142,19 @@ async fn movies(
 }
 async fn movie(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>> {
     let row: String=sqlx::query_scalar(&format!("SELECT {MOVIE} FROM movies m JOIN media_items i ON i.id=m.id WHERE m.id=? AND i.available=1")).bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    Ok(Json(
-        serde_json::from_str(&row).map_err(|e| AppError::Internal(e.into()))?,
-    ))
+    let mut items =
+        [serde_json::from_str::<Value>(&row).map_err(|e| AppError::Internal(e.into()))?];
+    items.iter_mut().for_each(name_quality);
+    crate::aether::artwork::attach(&state, &mut items).await?;
+    let [movie] = items;
+    Ok(Json(movie))
 }
 #[derive(serde::Serialize, sqlx::FromRow)]
 struct Profile {
     id: String,
     name: String,
     is_default: bool,
+    picture: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -159,6 +187,25 @@ async fn profile(
 #[derive(Deserialize)]
 struct ProfileInput {
     name: String,
+    /// Artwork address of a title; an empty text removes the picture.
+    picture: Option<String>,
+}
+fn profile_picture(input: Option<&str>) -> Result<Option<&str>> {
+    // Every window of the account loads this address: only our own artwork qualifies.
+    if input.is_some_and(|url| {
+        !url.is_empty()
+            && (url.len() > 200
+                || !["/api/v1/items/", "/api/v1/shows/", "/avatars/"]
+                    .iter()
+                    .any(|ours| url.starts_with(ours))
+                || url.contains("..")
+                || !url
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/-_?=&.".contains(&b)))
+    }) {
+        return Err(AppError::BadRequest("invalid profile picture".into()));
+    }
+    Ok(input)
 }
 fn profile_name(input: &str) -> Result<&str> {
     let name = input.trim();
@@ -184,10 +231,11 @@ async fn create_profile(
     Json(input): Json<ProfileInput>,
 ) -> Result<(axum::http::StatusCode, Json<Profile>)> {
     let id = uuid::Uuid::new_v4().simple().to_string();
-    sqlx::query("INSERT INTO profiles(id,user_id,name) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO profiles(id,user_id,name,picture) VALUES(?,?,?,nullif(?,''))")
         .bind(&id)
         .bind(&user.id)
         .bind(profile_name(&input.name)?)
+        .bind(profile_picture(input.picture.as_deref())?)
         .execute(&state.pool)
         .await
         .map_err(profile_error)?;
@@ -203,8 +251,9 @@ async fn update_profile(
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<Profile>> {
     let result =
-        sqlx::query("UPDATE profiles SET name=?,updated_at=unixepoch() WHERE id=? AND user_id=?")
+        sqlx::query("UPDATE profiles SET name=?,picture=nullif(coalesce(?,picture),''),updated_at=unixepoch() WHERE id=? AND user_id=?")
             .bind(profile_name(&input.name)?)
+            .bind(profile_picture(input.picture.as_deref())?)
             .bind(&id)
             .bind(&user.id)
             .execute(&state.pool)
@@ -266,19 +315,21 @@ async fn continue_watching(
         .bind(&profile)
         .fetch_one(&state.pool)
         .await?;
-    let rows:Vec<String>=sqlx::query_scalar(&format!("SELECT json_object('id',i.id,'kind',i.kind,'title',i.title,'show_id',s.id,'show_title',s.title,'season_id',se.id,'season_number',i.season,'episode_number',i.episode,'position_ticks',h.position_ticks,'runtime_seconds',i.runtime_seconds,'updated_at',h.updated_at,'profile_id',h.profile_id) {source} ORDER BY h.updated_at DESC,i.id LIMIT ? OFFSET ?"))
+    let rows:Vec<String>=sqlx::query_scalar(&format!("SELECT json_object('is_anime',json(CASE WHEN i.is_anime=1 THEN 'true' ELSE 'false' END),'id',i.id,'kind',i.kind,'title',i.title,'show_id',s.id,'show_title',s.title,'season_id',se.id,'season_number',i.season,'matched_season',i.matched_season,'matched_episode',i.matched_episode,'episode_end',i.episode_end,'episode_label',i.episode_label,'episode_number',i.episode,'position_ticks',h.position_ticks,'runtime_seconds',i.runtime_seconds,'updated_at',h.updated_at,'profile_id',h.profile_id) {source} ORDER BY h.updated_at DESC,i.id LIMIT ? OFFSET ?"))
         .bind(profile).bind(q.limit.unwrap_or(100).clamp(1,200)).bind(q.offset.unwrap_or(0).max(0)).fetch_all(&state.pool).await?;
-    let items: Vec<Value> = rows
+    let mut items: Vec<Value> = rows
         .iter()
         .map(|s| serde_json::from_str(s))
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| AppError::Internal(e.into()))?;
+    crate::aether::artwork::attach(&state, &mut items).await?;
     Ok(Json(json!({"items":items,"total":total})))
 }
 
 async fn show_image(
     State(state): State<AppState>,
     Path((id, kind)): Path<(String, String)>,
+    Query(query): Query<crate::streaming::ArtworkQuery>,
     headers: axum::http::HeaderMap,
     method: axum::http::Method,
 ) -> Result<axum::response::Response> {
@@ -291,12 +342,13 @@ async fn show_image(
         }
         _ => return Err(AppError::NotFound),
     };
-    let path = sqlx::query_scalar::<_, Option<String>>(sql)
+    let mut path = sqlx::query_scalar::<_, Option<String>>(sql)
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
         .flatten()
         .ok_or(AppError::NotFound)?;
+    path = crate::streaming::sized(&state, path, kind == "backdrop", query.wanted()).await;
     crate::streaming::artwork_file(&state, &path, &headers, &method).await
 }
 async fn season_image(

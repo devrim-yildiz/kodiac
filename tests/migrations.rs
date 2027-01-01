@@ -1,6 +1,36 @@
 //! Losslessness and referential integrity of the beta -> hierarchy upgrade.
 use sqlx::{Connection, Row, SqliteConnection};
 
+#[tokio::test]
+async fn simultaneous_starts_serialize_migrations() {
+    use clap::Parser;
+    use kodiac::{config::Config, db};
+
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("media.db");
+    let config = Config::parse_from([
+        "kodiac",
+        "--media-path",
+        dir.path().to_str().unwrap(),
+        "--db-path",
+        database.to_str().unwrap(),
+    ]);
+    let (a, b, c, d) = tokio::join!(
+        db::connect(&config),
+        db::connect(&config),
+        db::connect(&config),
+        db::connect(&config)
+    );
+    for pool in [a.unwrap(), b.unwrap(), c.unwrap(), d.unwrap()] {
+        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 17);
+        pool.close().await;
+    }
+}
+
 async fn beta() -> SqliteConnection {
     let mut c = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     sqlx::raw_sql("PRAGMA foreign_keys=ON;")
@@ -61,6 +91,18 @@ async fn all_5172_records_and_progress_survive_upgrade_and_rescans() {
         .await
         .unwrap();
     sqlx::raw_sql(include_str!("../migrations/0006_workers.sql"))
+        .execute(&mut c)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0007_anime.sql"))
+        .execute(&mut c)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0008_user_preferences.sql"))
+        .execute(&mut c)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0009_collection_aliases.sql"))
         .execute(&mut c)
         .await
         .unwrap();
@@ -256,4 +298,98 @@ async fn real_beta_snapshot_migrates_losslessly_and_reopens_idempotently() {
         counts.4
     );
     pool.close().await;
+}
+
+#[tokio::test]
+async fn aether_migration_is_additive_and_preserves_existing_rows() {
+    let mut c = beta().await;
+    for migration in [
+        include_str!("../migrations/0003_relational_catalog.sql"),
+        include_str!("../migrations/0004_spa_metadata.sql"),
+        include_str!("../migrations/0005_cinematic.sql"),
+        include_str!("../migrations/0006_workers.sql"),
+        include_str!("../migrations/0007_anime.sql"),
+        include_str!("../migrations/0008_user_preferences.sql"),
+        include_str!("../migrations/0009_collection_aliases.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&mut c).await.unwrap();
+    }
+    sqlx::raw_sql("INSERT INTO media_items(id,library_id,path,kind,title,container,size_bytes,modified_ns,scan_generation,series_name,season,episode) VALUES('m1','a','/a/film.mkv','movie','Film','mkv',1,'1','g',NULL,NULL,NULL),('e1','a','/a/show/e1.mkv','episode','Eins','mkv',1,'1','g','Show',1,1);
+        INSERT INTO user_preferences(user_id,values_json) VALUES('u','{\"audio_language_preference\":\"deu\",\"subtitle_mode\":\"forced\",\"home_sections\":[\"continue\"]}');
+        INSERT INTO playback_history(profile_id,media_item_id,position_ticks) SELECT id,'m1',777 FROM profiles WHERE user_id='u';")
+        .execute(&mut c).await.unwrap();
+    let schema = "SELECT group_concat(type||':'||name||':'||COALESCE(sql,''),'\n') FROM (SELECT * FROM sqlite_master ORDER BY name)";
+    let snapshot = "SELECT (SELECT json_group_array(json_array(id,path,title,kind,modified_ns)) FROM media_items)||(SELECT json_group_array(json_array(profile_id,media_item_id,position_ticks)) FROM playback_history)||(SELECT json_group_array(values_json) FROM user_preferences)||(SELECT json_group_array(json_array(id,user_id,name,is_default)) FROM profiles)";
+    let schema_before: String = sqlx::query_scalar(schema).fetch_one(&mut c).await.unwrap();
+    let before: String = sqlx::query_scalar(snapshot)
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0010_aether.sql"))
+        .execute(&mut c)
+        .await
+        .unwrap();
+    // Existing rows are byte-identical and every earlier schema object is unchanged.
+    let after: String = sqlx::query_scalar(snapshot)
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+    let schema_after: String = sqlx::query_scalar(schema).fetch_one(&mut c).await.unwrap();
+    for line in schema_before.lines() {
+        assert!(schema_after.contains(line), "changed schema object: {line}");
+    }
+    let added: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('subtitle_track_roles','subtitle_analysis','playback_rules','artwork_palettes','media_container_status') ORDER BY name").fetch_all(&mut c).await.unwrap();
+    assert_eq!(added.len(), 5);
+    // Constraints reject values the resolver could not interpret.
+    let profile: String = sqlx::query_scalar("SELECT id FROM profiles WHERE user_id='u'")
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    for bad in [
+        format!("INSERT INTO playback_rules(profile_id,scope,scope_key,subtitle_mode) VALUES('{profile}','global','','sometimes')"),
+        format!("INSERT INTO playback_rules(profile_id,scope,scope_key) VALUES('{profile}','global','not-empty')"),
+        format!("INSERT INTO playback_rules(profile_id,scope,scope_key) VALUES('{profile}','series','')"),
+        "INSERT INTO playback_rules(profile_id,scope,scope_key) VALUES('nobody','global','')".to_owned(),
+        "INSERT INTO subtitle_track_roles(media_item_id,stream_index,role,decided_by) VALUES('m1',2,'hidden','content')".to_owned(),
+        "INSERT INTO artwork_palettes(path,source_stamp,status) VALUES('/p.jpg','s','ready')".to_owned(),
+        "INSERT INTO media_container_status(media_item_id,status,modified_ns,size_bytes) VALUES('m1','remuxed','1',1)".to_owned(),
+    ] {
+        assert!(sqlx::raw_sql(&bad).execute(&mut c).await.is_err(), "{bad}");
+    }
+    sqlx::raw_sql(&format!("INSERT INTO playback_rules(profile_id,scope,scope_key,audio_language,origin) VALUES('{profile}','series','show-1','jpn','learned');
+        INSERT INTO subtitle_track_roles(media_item_id,stream_index,role,decided_by) VALUES('e1',2,'signs_songs','content');
+        INSERT INTO subtitle_analysis(media_item_id,modified_ns,streams_length,classifier_version) VALUES('e1','1',2,1);
+        INSERT INTO media_container_status(media_item_id,status,modified_ns,size_bytes) VALUES('e1','mkv_no_cues','1',1);
+        INSERT INTO artwork_palettes(path,source_stamp,status) VALUES('/p.jpg','s','failed');")).execute(&mut c).await.unwrap();
+    // Ownership cascades: removing the item or the account removes the dependent AETHER rows only.
+    sqlx::raw_sql("DELETE FROM media_items WHERE id='e1'")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    for table in [
+        "subtitle_track_roles",
+        "subtitle_analysis",
+        "media_container_status",
+    ] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    sqlx::raw_sql("DELETE FROM users WHERE id='u'")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    let rules: i64 = sqlx::query_scalar("SELECT count(*) FROM playback_rules")
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(rules, 0);
+    let films: i64 = sqlx::query_scalar("SELECT count(*) FROM media_items WHERE id='m1'")
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(films, 1);
 }

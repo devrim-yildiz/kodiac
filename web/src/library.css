@@ -1,0 +1,243 @@
+/* Movies, Series, Anime and collection pages. */
+.browse-page:has(.library-band) {
+  padding-top: 0;
+}
+.library-band {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  height: clamp(380px, 46vh, 520px);
+  margin-inline: calc(var(--page) * -1);
+}
+.library-band-art {
+  position: absolute;
+  inset: 0;
+}
+.library-band-art img {
+  object-position: center 25%;
+}
+.library-band-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(0deg, var(--bg) 0%, #08080ad0 20%, transparent 60%),
+    linear-gradient(90deg, #08080ae0 0%, #08080a90 36%, transparent 70%),
+    linear-gradient(180deg, #08080ac0, transparent 30%);
+}
+.library-band-top {
+  position: absolute;
+  top: 0;
+  left: var(--page);
+  right: var(--page);
+  padding-top: 112px;
+}
+.library-band-top .page-heading {
+  margin: 0;
+}
+.library-band-top p {
+  color: #dcdce1;
+}
+.library-band-copy {
+  position: absolute;
+  left: var(--page);
+  right: var(--page);
+  bottom: 40px;
+  max-width: 640px;
+}
+.library-band-copy h2 {
+  font-size: clamp(30px, 3.8vw, 56px);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.035em;
+  margin: 0 0 12px;
+  text-wrap: balance;
+}
+.library-band-copy .metadata {
+  color: #dcdce1;
+  font-size: 14px;
+}
+.library-band-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 20px;
+}
+.page-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 28px;
+}
+.page-heading h1 {
+  font-size: clamp(32px, 3.6vw, 48px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+.page-heading p {
+  color: var(--secondary);
+  margin-top: 8px;
+  font-size: 14px;
+}
+.library-toolbar {
+  position: sticky;
+  top: 72px;
+  z-index: 5;
+  display: grid;
+  gap: 12px;
+  margin: 0 calc(var(--page) * -1) 28px;
+  padding: 14px var(--page);
+  background: var(--bg);
+}
+.library-band + .library-toolbar {
+  margin-top: 0;
+  padding-top: 24px;
+}
+.library-toolbar > * {
+  min-width: 0;
+}
+.toolbar-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.search-box {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  max-width: 440px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--secondary);
+  padding-inline: 14px;
+}
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  padding-inline: 0;
+  color: var(--text);
+  outline: none;
+}
+.search-box button {
+  display: flex;
+  min-width: 36px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+}
+.search-box:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.sort-select {
+  flex: none;
+  width: 188px;
+}
+.genre-chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px;
+  margin: -4px;
+}
+.genre-chips::-webkit-scrollbar {
+  display: none;
+}
+.genre-chips button {
+  flex: none;
+  min-height: 44px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--secondary);
+  padding-inline: 16px;
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition:
+    background-color 180ms ease-out,
+    color 180ms ease-out;
+}
+.genre-chips button:hover {
+  color: var(--text);
+  background: var(--raised);
+}
+.genre-chips button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--bg);
+}
+.virtual-grid {
+  position: relative;
+  width: 100%;
+}
+.virtual-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: grid;
+  align-items: start;
+}
+.virtual-grid > .empty-state {
+  position: relative;
+}
+.catalog-loading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--secondary);
+  font-size: 13px;
+  padding: 20px 0;
+}
+
+@media (max-width: 1000px) {
+  .library-band-top {
+    padding-top: 104px;
+  }
+}
+
+@media (max-width: 640px) {
+  .browse-page:has(.library-band) {
+    padding-top: 0;
+  }
+  .library-band {
+    height: max(42svh, 400px);
+  }
+  .library-band-top {
+    padding-top: 84px;
+  }
+  .library-band-copy {
+    bottom: 24px;
+  }
+  .library-band-copy h2 {
+    font-size: clamp(28px, 9vw, 40px);
+    margin-bottom: 8px;
+  }
+  .library-band-actions > button {
+    flex: 1;
+    padding-inline: 14px;
+  }
+  .page-heading {
+    margin-bottom: 20px;
+  }
+  .page-heading p {
+    margin-top: 6px;
+  }
+  .library-toolbar {
+    top: 64px;
+    gap: 10px;
+    margin-bottom: 20px;
+    padding-block: 10px;
+  }
+  .sort-select {
+    width: 128px;
+    font-size: 13px;
+    padding-inline: 12px 10px;
+  }
+}

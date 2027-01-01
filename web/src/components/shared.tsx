@@ -1,74 +1,35 @@
-import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
-import { ArrowRight, Film, LoaderCircle, Play, Star, Tv } from "lucide-react";
-import { api, aborted, message } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+import {
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  LoaderCircle,
+  Star,
+  Tv,
+} from "lucide-react";
+import { aborted, message } from "../api";
+import { OpticalArtwork } from "../aether/OpticalArtwork";
+import { cached, useAetherPrefetch } from "../aether/prefetch";
+import { closePreview, previewIntent } from "../preview";
+import { useTitles } from "../titles";
 import type { Source, Title } from "../types";
 import { idPath, runtime } from "../types";
 
-export function Artwork({
-  src,
-  title = "",
-  className = "",
-  eager = false,
-}: {
-  src?: string | null;
-  title?: string;
-  className?: string;
-  eager?: boolean;
-}) {
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    if (!failed || !src) return;
-    const t = setTimeout(() => {
-      setRetry((n) => n + 1);
-      setFailed(false);
-    }, 15000);
-    return () => clearTimeout(t);
-  }, [failed, src]);
-  useEffect(() => setFailed(false), [src]);
+/** A button that starts playback; resting on it prewarms the item (see useAetherPrefetch). */
+const count = (n = 0, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+export function PlayIntentButton({
+  item,
+  children,
+  ...props
+}: { item: Title } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const intent = useAetherPrefetch(item, true);
   return (
-    <div
-      className={`artwork ${className} ${!src || failed ? "artwork-empty" : ""}`}
-    >
-      {src && !failed ? (
-        <img
-          src={
-            retry
-              ? `${src}${src.includes("?") ? "&" : "?"}artwork_retry=${retry}`
-              : src
-          }
-          alt=""
-          loading={eager ? "eager" : "lazy"}
-          decoding="async"
-          onLoad={(e) => {
-            const img = e.currentTarget;
-            try {
-              const canvas = document.createElement("canvas");
-              canvas.width = canvas.height = 1;
-              const c = canvas.getContext("2d");
-              if (!c) return;
-              c.drawImage(img, 0, 0, 1, 1);
-              const [r, g, b] = c.getImageData(0, 0, 1, 1).data;
-              const card = img.closest<HTMLElement>(
-                ".title-card,.hero,.resume-card",
-              );
-              card?.style.setProperty("--ambient", `rgb(${r},${g},${b})`);
-            } catch {
-              /* artwork can still render */
-            }
-          }}
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <div className="artwork-fallback">
-          <span className="artwork-preparing">
-            Scene artwork is being prepared
-          </span>
-          {title && <span>{title}</span>}
-        </div>
-      )}
-    </div>
+    <button {...props} {...intent}>
+      {children}
+    </button>
   );
 }
 export function Loading({
@@ -121,16 +82,24 @@ export function Quality({ source }: { source?: Source | null }) {
     </>
   );
 }
+/** 4K, HDR and Dolby marks the catalogue already knows, without asking for the file. */
+export function Marks({ item }: { item: Title }) {
+  return item.quality?.map((name) => (
+    <span key={name} className="quality-badge">
+      {name}
+    </span>
+  ));
+}
 export function useSource(id?: string) {
   const [source, setSource] = useState<Source | null>(null);
   useEffect(() => {
     setSource(null);
     if (!id) return;
     const controller = new AbortController();
-    api<{ MediaSources: Source[] }>(`/Items/${idPath(id)}/PlaybackInfo`, {
-      signal: controller.signal,
-    })
-      .then((data) => setSource(data.MediaSources[0] || null))
+    cached<{ MediaSources: Source[] }>(`/Items/${idPath(id)}/PlaybackInfo`)
+      .then((data) => {
+        if (!controller.signal.aborted) setSource(data.MediaSources[0] || null);
+      })
       .catch(() => {});
     return () => controller.abort();
   }, [id]);
@@ -145,13 +114,24 @@ export function Meta({
 }) {
   return (
     <div className="metadata">
-      <span>{item.year || ""}</span>
+      {item.year ? <span>{item.year}</span> : null}
       <span>
         {item.kind === "show"
-          ? `${item.season_count ?? 0} seasons · ${item.episode_count ?? 0} episodes`
+          ? `${count(item.season_count, "season")} · ${count(item.episode_count, "episode")}`
           : runtime(item.runtime_seconds)}
       </span>
-      <Quality source={source} />
+      {item.rating != null && (
+        <span className="metadata-rating">
+          <Star size={13} fill="currentColor" aria-hidden="true" />
+          <span className="sr-only">Rating</span>
+          {item.rating.toFixed(1)}
+        </span>
+      )}
+      {item.quality?.length ? (
+        <Marks item={item} />
+      ) : (
+        <Quality source={source} />
+      )}
     </div>
   );
 }
@@ -171,28 +151,46 @@ export function Genres({ item }: { item: Title }) {
     </div>
   );
 }
+/** Full-width artwork asks for the high-resolution file, on phones for one that fits them. */
+export const hiRes = (url?: string | null, width = innerWidth) =>
+  url &&
+  `${url}${url.includes("?") ? "&" : "?"}size=${width < 768 ? "medium" : "large"}`;
+
+/** Cards show a small copy: a home page of posters weighs a tenth. */
+export const card = (url?: string | null) =>
+  url?.endsWith("/poster") ? `${url}?size=small` : url;
 export function TitleCard({
   item,
   onOpen,
+  compact = false,
 }: {
   item: Title;
   onOpen: (item: Title) => void;
+  compact?: boolean;
 }) {
+  const intent = useAetherPrefetch(item);
+  const finished = useTitles((s) => s.finished.has(item.id));
   return (
     <button
       className="title-card group"
       data-title-id={item.id}
-      onClick={() => onOpen(item)}
+      onClick={() => {
+        closePreview();
+        onOpen(item);
+      }}
       aria-label={`Details for ${item.title}`}
+      {...intent}
+      {...previewIntent(item)}
     >
       <div className="poster-wrap">
-        <Artwork
-          src={
+        <OpticalArtwork
+          info={item.artwork?.poster}
+          src={card(
             item.poster_url ||
-            (item.kind === "show"
-              ? `/api/v1/shows/${idPath(item.id)}/images/poster`
-              : `/api/v1/items/${idPath(item.id)}/poster`)
-          }
+              (item.kind === "show"
+                ? `/api/v1/shows/${idPath(item.id)}/images/poster`
+                : `/api/v1/items/${idPath(item.id)}/poster`),
+          )}
           title={item.title}
         />
         {item.rating != null && (
@@ -201,28 +199,41 @@ export function TitleCard({
             {item.rating.toFixed(1)}
           </span>
         )}
-        {item.quality?.length ? (
+        {!compact && item.quality?.length ? (
           <div className="poster-quality">
-            {item.quality.slice(0, 2).map((q) => (
-              <span key={q} className="quality-badge">
-                {q}
-              </span>
-            ))}
+            <Marks item={{ ...item, quality: item.quality.slice(0, 2) }} />
           </div>
         ) : null}
-        <span className="poster-play">
-          <Play size={21} fill="currentColor" />
-        </span>
-        {item.kind === "show" && (
-          <span className="poster-type">
-            <Tv size={13} /> SERIES
+        {!compact && item.genres?.length ? (
+          <span className="poster-tags" aria-hidden="true">
+            {item.genres
+              .slice(0, 2)
+              .map((g) => g.name)
+              .join(" · ")}
+          </span>
+        ) : null}
+        {finished && (
+          <span className="poster-seen">
+            <Check size={13} strokeWidth={3} aria-hidden="true" />
+            <span className="sr-only">Watched</span>
           </span>
         )}
+        <span className="poster-type">
+          {item.kind === "show" ? (
+            <>
+              <Tv size={13} /> SERIES
+            </>
+          ) : (
+            <>
+              <Film size={13} /> FILM
+            </>
+          )}
+        </span>
       </div>
       <h3>{item.title}</h3>
       <p>
         {item.kind === "show"
-          ? `${item.season_count ?? 0} ${(item.season_count ?? 0) === 1 ? "season" : "seasons"}`
+          ? count(item.season_count, "season")
           : [item.year, runtime(item.runtime_seconds)]
               .filter(Boolean)
               .join(" · ")}
@@ -230,8 +241,75 @@ export function TitleCard({
     </button>
   );
 }
+/** A full-width shelf that runs off the screen edge, with arrows for the mouse. */
+export function ScrollRow({
+  title,
+  className,
+  trackClass,
+  children,
+}: {
+  title: string;
+  className: string;
+  trackClass: string;
+  children: ReactNode;
+}) {
+  const track = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = useCallback(() => {
+    const el = track.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setEdges((e) =>
+      e.left === left && e.right === right ? e : { left, right },
+    );
+  }, []);
+  useEffect(() => {
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [measure, children]);
+  const move = (direction: number) =>
+    track.current?.scrollBy({
+      left: direction * track.current.clientWidth * 0.8,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth",
+    });
+  return (
+    <section className={`shelf ${className}`}>
+      <SectionHeading title={title} />
+      <div className="shelf-viewport">
+        <div
+          className={`shelf-track ${trackClass}`}
+          ref={track}
+          onScroll={measure}
+        >
+          {children}
+        </div>
+        {edges.left && (
+          <button
+            className="shelf-arrow is-left"
+            aria-label={`Scroll ${title} left`}
+            onClick={() => move(-1)}
+          >
+            <ChevronLeft size={24} />
+          </button>
+        )}
+        {edges.right && (
+          <button
+            className="shelf-arrow is-right"
+            aria-label={`Scroll ${title} right`}
+            onClick={() => move(1)}
+          >
+            <ChevronRight size={24} />
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
 export function SectionHeading({
-  eyebrow,
   title,
   count,
   children,
@@ -244,7 +322,6 @@ export function SectionHeading({
   return (
     <div className="section-heading">
       <div>
-        {eyebrow && <span className="eyebrow">{eyebrow}</span>}
         <h2>
           {title}
           {count && <span className="heading-count">{count}</span>}

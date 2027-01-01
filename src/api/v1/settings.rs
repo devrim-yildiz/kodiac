@@ -56,11 +56,11 @@ pub async fn effective(state: &AppState) -> Result<AppState> {
     s.config = Arc::new(c);
     Ok(s)
 }
-async fn defaults(State(s): State<AppState>) -> Result<Json<Value>> {
-    let v = values(&s).await?;
-    Ok(Json(
-        json!({"audio_language_preference":v.get("audio_language_preference").map(String::as_str).unwrap_or("eng"),"subtitle_mode":v.get("subtitle_mode").map(String::as_str).unwrap_or("off")}),
-    ))
+async fn defaults(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+) -> Result<Json<super::accounts::Preferences>> {
+    Ok(Json(super::accounts::load(&s, &u).await?))
 }
 async fn read(State(s): State<AppState>, Extension(u): Extension<User>) -> Result<Json<Value>> {
     admin(&s, &u).await?;
@@ -78,8 +78,25 @@ async fn read(State(s): State<AppState>, Extension(u): Extension<User>) -> Resul
     v.entry("subtitle_mode".into()).or_insert("off".into());
     v.entry("thumbnail_fallback".into())
         .or_insert("true".into());
+    v.entry("transcode_max_height".into())
+        .or_insert("1080".into());
+    v.entry("preview_clips".into()).or_insert("true".into());
+    v.entry("tone_mapping".into()).or_insert("true".into());
+    v.entry("transcode_bitrate".into()).or_insert("auto".into());
+    v.entry("transcode_audio_bitrate".into())
+        .or_insert("192".into());
+    // Probe every backend, not only the chosen one, so the settings page lists what is available.
+    let mut probe = s.clone();
+    let mut c = (*s.config).clone();
+    c.hw_accel = "auto".into();
+    probe.config = Arc::new(c);
+    let encoders: Vec<&str> = crate::streaming::hardware::discover(&probe)
+        .await
+        .into_iter()
+        .map(|b| b.name())
+        .collect();
     Ok(Json(
-        json!({"values":v,"tmdb_api_key":if key.is_empty(){""}else{"••••••••"},"tmdb_configured":!key.is_empty(),"metadata_path":s.config.metadata_path,"library_paths":[s.config.media_path.join("movies"),s.config.media_path.join("series"),s.config.media_path.join("anime")]}),
+        json!({"values":v,"encoders":encoders,"tmdb_api_key":if key.is_empty(){""}else{"••••••••"},"tmdb_configured":!key.is_empty(),"metadata_path":s.config.metadata_path,"library_paths":[s.config.media_path.join("movies"),s.config.media_path.join("series"),s.config.media_path.join("anime")]}),
     ))
 }
 async fn write(
@@ -109,6 +126,12 @@ async fn write(
             }
             "subtitle_mode" => ["off", "forced", "always"].contains(&x.as_str()),
             "thumbnail_fallback" => ["true", "false"].contains(&x.as_str()),
+            "transcode_max_height" => {
+                ["original", "2160", "1440", "1080", "720", "480"].contains(&x.as_str())
+            }
+            "tone_mapping" | "preview_clips" => ["true", "false"].contains(&x.as_str()),
+            "transcode_bitrate" => ["auto", "2", "4", "8", "12", "20"].contains(&x.as_str()),
+            "transcode_audio_bitrate" => ["128", "192", "256", "320"].contains(&x.as_str()),
             _ => false,
         };
         if !valid {
@@ -198,10 +221,11 @@ async fn disk(path: std::path::PathBuf) -> Option<u64> {
             while let Some(p) = dirs.pop() {
                 if let Ok(es) = std::fs::read_dir(p) {
                     for e in es.flatten() {
-                        if let Ok(m) = e.metadata() {
+                        // A cache symlink can escape this tree or create a traversal loop.
+                        if let Ok(m) = std::fs::symlink_metadata(e.path()) {
                             if m.is_dir() {
                                 dirs.push(e.path())
-                            } else {
+                            } else if m.is_file() {
                                 sum += m.len()
                             }
                         }
@@ -225,25 +249,14 @@ async fn stats(State(s): State<AppState>, Extension(u): Extension<User>) -> Resu
             .fetch_one(&s.pool)
             .await?;
     let frames:i64=sqlx::query_scalar("SELECT count(*) FROM media_items WHERE replace(poster_path,char(92),'/') LIKE '%/extracted/%' OR replace(backdrop_path,char(92),'/') LIKE '%/extracted/%'").fetch_one(&s.pool).await?;
-    let sessions:Vec<(String,String,i64)>=sqlx::query_as("SELECT i.title,p.name,h.position_ticks FROM playback_history h JOIN media_items i ON i.id=h.media_item_id JOIN profiles p ON p.id=h.profile_id WHERE h.stopped=0 AND h.updated_at>unixepoch()-30").fetch_all(&s.pool).await?;
-    let ff = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        tokio::process::Command::new(&s.config.ffmpeg)
-            .arg("-version")
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()
-    .and_then(|r| r.ok())
-    .map(|o| {
-        String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("Unavailable")
-            .to_owned()
-    })
-    .unwrap_or("Unavailable".into());
+    #[allow(clippy::type_complexity)]
+    let sessions:Vec<(String,String,i64,String,Option<f64>,bool,Option<String>)>=sqlx::query_as("SELECT i.title,p.name,h.position_ticks,i.id,i.runtime_seconds,h.is_paused,i.series_name FROM playback_history h JOIN media_items i ON i.id=h.media_item_id JOIN profiles p ON p.id=h.profile_id WHERE h.stopped=0 AND h.updated_at>unixepoch()-30").fetch_all(&s.pool).await?;
+    let ff = crate::streaming::hardware::capabilities(&s).await.version;
+    let ff = if ff.is_empty() {
+        "Unavailable".into()
+    } else {
+        ff
+    };
     let db = tokio::fs::metadata(&s.config.db_path)
         .await
         .map(|m| m.len())
@@ -263,6 +276,6 @@ async fn stats(State(s): State<AppState>, Extension(u): Extension<User>) -> Resu
         .and_then(|(_, _, _, details, _)| serde_json::from_str::<Value>(details).ok())
         .unwrap_or_else(|| s.scan_status.lock().unwrap().clone());
     Ok(Json(
-        json!({"version":env!("CARGO_PKG_VERSION"),"rust_edition":"2024","architecture":std::env::consts::ARCH,"ffmpeg":ff,"uptime_seconds":s.started.elapsed().as_secs(),"db_bytes":db,"wal_bytes":wal,"artwork_bytes":disk(s.config.metadata_path.clone()).await,"media_count":count,"extracted_count":frames,"metadata_pending":pending,"scan":scan,"workers":workers.iter().map(|(name,status,updated,_,requested)|json!({"name":name,"status":status,"updated_at":updated,"scan_requested":requested})).collect::<Vec<_>>(),"active_streams":sessions.iter().map(|(t,p,n)|json!({"title":t,"profile":p,"position_ticks":n})).collect::<Vec<_>>(),"logs":crate::diagnostics::recent()}),
+        json!({"version":env!("CARGO_PKG_VERSION"),"rust_edition":"2024","architecture":std::env::consts::ARCH,"ffmpeg":ff,"uptime_seconds":s.started.elapsed().as_secs(),"db_bytes":db,"wal_bytes":wal,"artwork_bytes":disk(s.config.metadata_path.clone()).await,"media_count":count,"extracted_count":frames,"metadata_pending":pending,"scan":scan,"workers":workers.iter().map(|(name,status,updated,_,requested)|json!({"name":name,"status":status,"updated_at":updated,"scan_requested":requested})).collect::<Vec<_>>(),"active_streams":sessions.iter().map(|(t,p,n,id,runtime,paused,series)|json!({"title":t,"profile":p,"position_ticks":n,"item_id":id,"runtime_seconds":runtime,"is_paused":paused,"series":series})).collect::<Vec<_>>(),"logs":crate::diagnostics::recent()}),
     ))
 }

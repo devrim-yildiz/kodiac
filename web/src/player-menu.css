@@ -1,0 +1,157 @@
+/* Playback settings sheet. Selectors are doubled because this file loads before style.css. */
+.menu.playback-menu {
+  width: min(360px, calc(100vw - 24px));
+  padding: 8px;
+  border-radius: 14px;
+  background: #1c1c1f;
+  box-shadow: 0 16px 48px #0008;
+  pointer-events: auto;
+  animation: playback-menu-in 200ms var(--ease) both;
+}
+.playback-menu .menu-item {
+  min-height: 46px;
+  padding: 0 12px;
+  gap: 14px;
+  border-radius: 10px;
+  font-size: 15px;
+}
+.playback-menu .menu-item > svg:first-child {
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+.playback-menu .menu-label {
+  padding: 12px 12px 8px;
+  font-size: 13px;
+}
+.playback-menu .sheet-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  line-height: 1.3;
+}
+.playback-menu .sheet-copy strong {
+  font-weight: 600;
+  font-size: 15px;
+}
+.playback-menu .sheet-copy small {
+  color: var(--secondary);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.playback-menu .sheet-switch {
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: #ffffff26;
+  position: relative;
+  flex-shrink: 0;
+  transition: background 160ms ease-out;
+}
+.playback-menu .sheet-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 160ms ease-out;
+}
+.playback-menu .sheet-switch.is-on {
+  background: var(--accent);
+}
+.playback-menu .sheet-switch.is-on::after {
+  transform: translateX(16px);
+  background: #08080a;
+}
+.playback-menu .sheet-row {
+  min-height: 54px;
+}
+/* Long lists scroll by themselves; the rows around them stay in place. */
+.playback-menu .menu-scroll {
+  max-height: min(300px, 42dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff3d #0000;
+}
+.playback-menu .menu-language small {
+  margin-left: auto;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.playback-menu .menu-language > svg:last-child {
+  margin-left: 0;
+  color: var(--secondary);
+  transition: rotate 180ms var(--ease);
+}
+.playback-menu .menu-language[aria-expanded="true"] {
+  font-weight: 650;
+}
+.playback-menu .menu-language[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+.playback-menu .menu-item.is-version {
+  min-height: 42px;
+  margin-left: 12px;
+  padding-left: 14px;
+  border-left: 2px solid #ffffff1f;
+  border-radius: 0 10px 10px 0;
+  color: #d5d5dc;
+  font-size: 14px;
+}
+.playback-menu .menu-item[aria-checked="true"] {
+  background: #ffffff12;
+  color: var(--text);
+}
+.playback-menu .menu-item[data-highlighted] {
+  background: #ffffff1f;
+}
+.playback-menu .sheet-advanced > svg {
+  margin-left: auto;
+}
+.playback-menu .sheet-advanced {
+  color: var(--secondary);
+  font-size: 14px;
+}
+.playback-menu .sheet-note {
+  margin: 6px 12px 8px;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* Phones: the same sheet slides up as a full-width bottom sheet. Radix places the
+   popper wrapper inline, so the wrapper is pinned here with !important. */
+@media (max-width: 640px) {
+  [data-radix-popper-content-wrapper]:has(> .playback-menu) {
+    position: fixed !important;
+    inset: auto 0 0 0 !important;
+    transform: none !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .menu.playback-menu {
+    width: 100%;
+    max-width: none;
+    border-radius: 16px 16px 0 0;
+    padding: 8px 8px max(12px, env(safe-area-inset-bottom));
+  }
+}
+
+@keyframes playback-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu.playback-menu {
+    animation: none;
+  }
+}

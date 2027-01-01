@@ -25,3 +25,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The embedded web client bundles JASSUB 2.5.37 (https://github.com/ThaUnknown/jassub),
+used to render ASS/SSA subtitles in the browser. Its WebAssembly build contains
+libass (ISC), FreeType (used under GPL-2.0-or-later of its FTL/GPL dual licence),
+FriBidi (LGPL-2.1-or-later), HarfBuzz (MIT), libunibreak (Zlib) and further
+permissively licensed components; the package declares
+"LGPL-2.1-or-later AND (FTL OR GPL-2.0-or-later) AND MIT AND MIT-Modern-Variant
+AND ISC AND NTP AND Zlib AND BSL-1.0". Its npm dependencies are abslink
+(Apache-2.0), lfa-ponyfill (MIT), throughput (MIT) and rvfc-polyfill (GPL-3.0).
+It also ships a default font (Liberation Sans, SIL Open Font License 1.1).
+The corresponding sources are available from the upstream repository.
+
+The artwork placeholder format is ThumbHash by Evan Wallace
+(https://github.com/evanw/thumbhash). The encoder in src/aether/thumbhash.rs and
+the decoder in web/src/aether/thumbhash.ts are independent implementations of
+that published format. OKLab conversion constants follow Björn Ottosson's
+published definition.

@@ -28,11 +28,17 @@ pub enum AppError {
         /// Seconds until another login attempt is allowed.
         retry_after_seconds: u64,
     },
+    /// A per-account request budget is exhausted until the current window resets.
+    #[error("too many requests; retry later")]
+    Throttled {
+        /// Seconds until another request is allowed.
+        retry_after_seconds: u64,
+    },
     /// A concurrency budget is exhausted; retry later.
     #[error("server busy; retry later")]
     Busy,
     /// Media initialization or supervised processing failed.
-    #[error("media pipeline failed or timed out")]
+    #[error("This video could not be prepared. The file may be damaged or empty.")]
     Pipeline,
     /// Internal failure logged server-side and hidden from clients.
     #[error(transparent)]
@@ -59,7 +65,9 @@ impl IntoResponse for AppError {
             Self::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-            Self::RateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, self.to_string()),
+            Self::RateLimited { .. } | Self::Throttled { .. } => {
+                (StatusCode::TOO_MANY_REQUESTS, self.to_string())
+            }
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Pipeline => (StatusCode::BAD_GATEWAY, self.to_string()),
             Self::Internal(e) => {
@@ -75,6 +83,9 @@ impl IntoResponse for AppError {
             .headers_mut()
             .insert("cache-control", "no-store".parse().unwrap());
         if let Self::RateLimited {
+            retry_after_seconds,
+        }
+        | Self::Throttled {
             retry_after_seconds,
         } = self
         {

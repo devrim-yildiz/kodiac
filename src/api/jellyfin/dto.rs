@@ -54,12 +54,54 @@ pub fn item(item: &MediaItem, server: &str, position: i64, completed: bool) -> V
         "Type":if item.kind=="episode" {"Episode"} else {"Movie"},"MediaType":"Video","IsFolder":false,
         "Container":item.container,"VideoType":"VideoFile","LocationType":"FileSystem",
         "RunTimeTicks":item.runtime_seconds.map(|n|(n*10_000_000.0) as i64),"SeriesName":item.series_name,
-        "ParentIndexNumber":item.season,"IndexNumber":item.episode,"MediaSources":[source(item)],
+        "ParentIndexNumber":item.season,"IndexNumber":item.episode,"IndexNumberEnd":item.episode_end,"MediaSources":[source(item)],
         "ImageTags":if item.poster_path.is_some() {json!({"Primary":item.id})} else {json!({})},
-        "ParentId":item.series_name.as_ref().map(|n|super::navigation::season_id(n,item.season.unwrap_or(0))).unwrap_or_else(||super::navigation::MOVIES.into()),
+        "ParentId":item.series_name.as_ref().map(|n|super::navigation::season_id(n,item.season.unwrap_or(-1))).unwrap_or_else(||super::navigation::MOVIES.into()),
         "SeriesId":item.series_name.as_ref().map(|n|super::navigation::series_id(n)),
-        "SeasonId":item.series_name.as_ref().map(|n|super::navigation::season_id(n,item.season.unwrap_or(0))),
+        "SeasonId":item.series_name.as_ref().map(|n|super::navigation::season_id(n,item.season.unwrap_or(-1))),
         "BackdropImageTags":if item.backdrop_path.is_some() {json!([item.id])}else{json!([])},"UserData":{"PlaybackPositionTicks":position,"PlayCount":i32::from(completed),"IsFavorite":false,"Played":completed,"Key":item.id}})
+}
+/// Add catalog facts that every list and detail view shows.
+pub fn enrich(
+    value: &mut Value,
+    item: &MediaItem,
+    genres: &str,
+    created: i64,
+    rating: Option<f64>,
+) {
+    let names: Vec<String> = serde_json::from_str::<Vec<Value>>(genres)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|g| g["name"].as_str().map(str::to_owned))
+        .collect();
+    value["GenreItems"] = names
+        .iter()
+        .map(|n| json!({"Name":n,"Id":super::navigation::name_id(n)}))
+        .collect::<Vec<_>>()
+        .into();
+    value["Genres"] = json!(names);
+    value["CommunityRating"] = json!(rating);
+    value["ProductionYear"] = json!(item.year);
+    value["PremiereDate"] = json!(item.year.map(|y| format!("{y:04}-01-01T00:00:00.0000000Z")));
+    value["DateCreated"] = json!(iso(
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(created.max(0) as u64)
+    ));
+    if item.kind == "episode" {
+        value["SeriesPrimaryImageTag"] = json!(item.series_name.as_ref().map(|_| &item.id));
+        value["ParentBackdropItemId"] = value["SeriesId"].clone();
+        value["ParentBackdropImageTags"] = value["BackdropImageTags"].clone();
+        value["SeasonName"] = json!(item.season.map(|n| format!("Season {n}")));
+    }
+}
+
+/// "Sun, 06 Nov 1994 08:49:37 GMT" as ISO 8601, without a date library.
+pub fn iso(time: std::time::SystemTime) -> String {
+    let http = httpdate::fmt_http_date(time);
+    let part: Vec<&str> = http.split(' ').collect();
+    let month = "JanFebMarAprMayJunJulAugSepOctNovDec"
+        .find(part[2])
+        .map_or(1, |n| n / 3 + 1);
+    format!("{}-{month:02}-{}T{}.0000000Z", part[3], part[1], part[4])
 }
 
 #[cfg(test)]

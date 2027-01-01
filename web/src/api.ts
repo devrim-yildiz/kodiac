@@ -1,4 +1,5 @@
 import type { Page } from "./types";
+import { cached } from "./aether/prefetch";
 
 export class ApiError extends Error {
   constructor(
@@ -40,7 +41,9 @@ export async function allPages<T>(
   const separator = path.includes("?") ? "&" : "?";
   const page = (offset: number) =>
     api<Page<T>>(`${path}${separator}limit=200&offset=${offset}`, { signal });
-  const first = await page(0);
+  // The first page may already have been requested speculatively on hover.
+  const first = await cached<Page<T>>(`${path}${separator}limit=200&offset=0`);
+  if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
   let items = first.items;
   update?.(items, first.total);
   for (let offset = 200; offset < first.total; offset += 600) {
