@@ -288,6 +288,7 @@ pub(crate) async fn is_hdr(state: &AppState, path: &Path) -> bool {
                 )
         })
 }
+#[allow(clippy::too_many_arguments)]
 async fn serve_output(
     state: &AppState,
     path: &Path,
@@ -479,13 +480,13 @@ async fn launch(
         } else if transcode {
             let quality = super::hardware::Quality::resolve(&settings, max_height);
             let mut args = backend.output_args(quality, attempt.gpu_frames, attempt.tone_map);
-            if backend == Backend::Software {
-                if let Some(n) = args.iter().position(|a| a == "-preset") {
-                    args[n + 1] = settings
-                        .get("transcode_preset")
-                        .cloned()
-                        .unwrap_or("ultrafast".into());
-                }
+            if backend == Backend::Software
+                && let Some(n) = args.iter().position(|a| a == "-preset")
+            {
+                args[n + 1] = settings
+                    .get("transcode_preset")
+                    .cloned()
+                    .unwrap_or("ultrafast".into());
             }
             if segment && let Some(n) = args.iter().position(|a| a == "-force_key_frames") {
                 args[n + 1] = format!("expr:gte(t,n_forced*{})", super::hls::SEGMENT_SECONDS);

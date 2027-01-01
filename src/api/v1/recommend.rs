@@ -503,6 +503,7 @@ pub fn now() -> i64 {
 
 /// Playback rows of one profile, with episodes mapped to their show.
 pub async fn plays(s: &AppState, profile: &str) -> Result<Vec<Play>> {
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(Option<String>, i64, i64, i64, Option<f64>)> = sqlx::query_as(
         "SELECT CASE WHEN i.kind='episode' THEN se.show_id ELSE i.id END,h.position_ticks,h.completed,h.updated_at,i.runtime_seconds FROM playback_history h JOIN media_items i ON i.id=h.media_item_id AND i.available=1 LEFT JOIN episodes e ON e.id=i.id LEFT JOIN seasons se ON se.id=e.season_id WHERE h.profile_id=?",
     )
@@ -527,6 +528,7 @@ pub async fn plays(s: &AppState, profile: &str) -> Result<Vec<Play>> {
 
 /// Loads every available movie and show with three set-based queries.
 pub async fn load(pool: &sqlx::SqlitePool) -> Result<Library> {
+    #[allow(clippy::type_complexity)]
     let raw: Vec<(String, i64, Option<i64>, Option<f64>, Option<String>, Option<String>)> =
         sqlx::query_as(
             "SELECT i.id,i.is_anime,i.year,i.rating,i.plot,m.genres_json FROM media_items i JOIN movies m ON m.id=i.id WHERE i.available=1 UNION ALL SELECT s.id,max(i.is_anime),s.year,avg(i.rating),s.overview,s.genres_json FROM shows s JOIN seasons se ON se.show_id=s.id JOIN episodes e ON e.season_id=se.id JOIN media_items i ON i.id=e.id AND i.available=1 GROUP BY s.id",

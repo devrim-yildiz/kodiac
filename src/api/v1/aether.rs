@@ -310,6 +310,7 @@ async fn library_hints(
             .fetch_all(&state.pool)
             .await?;
     // A copy that broke off leaves a file with a name and nothing in it.
+    #[allow(clippy::type_complexity)]
     let empty: Vec<(String, String, Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
         "SELECT id,title,series_name,season,episode FROM media_items WHERE available=1 AND size_bytes=0 ORDER BY series_name,season,episode,title LIMIT 200",
     )

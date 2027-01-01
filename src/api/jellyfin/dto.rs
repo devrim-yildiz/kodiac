@@ -94,6 +94,16 @@ pub fn enrich(
     }
 }
 
+/// "Sun, 06 Nov 1994 08:49:37 GMT" as ISO 8601, without a date library.
+pub fn iso(time: std::time::SystemTime) -> String {
+    let http = httpdate::fmt_http_date(time);
+    let part: Vec<&str> = http.split(' ').collect();
+    let month = "JanFebMarAprMayJunJulAugSepOctNovDec"
+        .find(part[2])
+        .map_or(1, |n| n / 3 + 1);
+    format!("{}-{month:02}-{}T{}.0000000Z", part[3], part[1], part[4])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,13 +139,4 @@ mod tests {
         assert_eq!(policy["Policy"]["EnableVideoPlaybackTranscoding"], true);
         assert_eq!(policy["ServerId"], "server");
     }
-}
-/// "Sun, 06 Nov 1994 08:49:37 GMT" as ISO 8601, without a date library.
-pub fn iso(time: std::time::SystemTime) -> String {
-    let http = httpdate::fmt_http_date(time);
-    let part: Vec<&str> = http.split(' ').collect();
-    let month = "JanFebMarAprMayJunJulAugSepOctNovDec"
-        .find(part[2])
-        .map_or(1, |n| n / 3 + 1);
-    format!("{}-{month:02}-{}T{}.0000000Z", part[3], part[1], part[4])
 }
